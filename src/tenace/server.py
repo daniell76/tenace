@@ -1541,6 +1541,207 @@ def create_app(
             report=report,
         )
 
+    # -------------------------------------------------------------------------
+    # BEN / Brill Bridge Challenge Stateless Seat Robot API
+    # Mounted both at top-level (/bid, /lead, /play) and under /seat
+    # (/seat, /seat/bid, /seat/lead, /seat/play) so external tournament hosts
+    # can probe GET /seat for capabilities without colliding with the Web UI.
+    # -------------------------------------------------------------------------
+    from fastapi.responses import JSONResponse
+    from tenace.seat_api import (
+        SeatApiBadRequest,
+        build_seat_capabilities,
+        dealer_vul_to_board_number,
+        map_seat_system_name,
+        parse_ctx_to_tenace_calls,
+        parse_pbn_hand,
+        parse_played_cards,
+        parse_seat_letter,
+        parse_vuln,
+        tenace_call_to_seat_bid,
+        tenace_card_to_seat_card,
+    )
+
+    def _run_seat_step(
+        *,
+        expected_phase: Literal["auction", "play"],
+        hand: str | None,
+        seat: str | None,
+        dealer: str | None,
+        vul: str | None,
+        ctx: str | None,
+        dummy: str | None = None,
+        played: str | None = None,
+        ourSystem: str | None = None,
+        theirSystem: str | None = None,
+        details: str | None = None,
+    ) -> JSONResponse:
+        try:
+            seat_enum = parse_seat_letter(seat)
+            dealer_enum = parse_seat_letter(dealer)
+            vul_ns, vul_ew = parse_vuln(vul)
+            board_num = dealer_vul_to_board_number(dealer_enum, vul_ns, vul_ew)
+            calls = parse_ctx_to_tenace_calls(ctx)
+            played_tokens = parse_played_cards(played) if expected_phase == "play" else []
+
+            if expected_phase == "play":
+                if len(played_tokens) >= 52:
+                    return JSONResponse(
+                        {"message": "Game is over, no cards to play", "boardOver": True}
+                    )
+                if not played_tokens and len(calls) >= 4 and all(c == "Pass" for c in calls):
+                    return JSONResponse(
+                        {"message": "Board passed out, no cards to play", "boardOver": True}
+                    )
+
+            own_tokens = parse_pbn_hand(hand)
+            dummy_tokens = parse_pbn_hand(dummy) if (expected_phase == "play" and dummy is not None) else None
+            our_sys = map_seat_system_name(ourSystem, default=resolved_default_system)
+            their_sys = map_seat_system_name(theirSystem, default=None)
+
+            req_obj = StepRequest(
+                seat=seat_enum.name,  # type: ignore[arg-type]
+                board_number=board_num,
+                own_hand=own_tokens,
+                dummy_hand=dummy_tokens,
+                action_history=calls + played_tokens,
+                bidding_system=our_sys,
+                opponent_bidding_system=their_sys,
+                bot="tenace",
+            )
+            step_resp = step_endpoint(req_obj)
+        except SeatApiBadRequest as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except HTTPException as exc:
+            return JSONResponse({"error": str(exc.detail)}, status_code=exc.status_code)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        include_details = (details or "").strip().lower() in ("true", "1", "yes")
+        if expected_phase == "auction":
+            payload: dict[str, Any] = {
+                "bid": tenace_call_to_seat_bid(step_resp.action_label),
+                "who": "Tenace",
+                "quality": "Good",
+            }
+        else:
+            payload = {
+                "card": tenace_card_to_seat_card(step_resp.action_label),
+                "who": "Tenace",
+                "quality": "Good",
+            }
+        if include_details and step_resp.strategy is not None:
+            payload["explanation"] = step_resp.strategy.plan_summary
+            payload["telemetry"] = step_resp.telemetry
+        return JSONResponse(payload)
+
+    @app.get("/seat")
+    @app.get("/seat/")
+    def seat_capabilities_endpoint() -> dict[str, Any]:
+        return build_seat_capabilities(resolved_default_system)
+
+    @app.get("/bid")
+    @app.get("/seat/bid")
+    def seat_bid_endpoint(
+        hand: str | None = None,
+        seat: str | None = None,
+        dealer: str | None = None,
+        vul: str | None = "",
+        ctx: str | None = "",
+        ourSystem: str | None = None,
+        theirSystem: str | None = None,
+        ourCarding: str | None = None,
+        theirCarding: str | None = None,
+        matchtype: str | None = None,
+        tournament: str | None = None,
+        scoring: str | None = None,
+        board: str | None = None,
+        dealno: str | None = None,
+        details: str | None = None,
+    ) -> JSONResponse:
+        del ourCarding, theirCarding, matchtype, tournament, scoring, board, dealno
+        return _run_seat_step(
+            expected_phase="auction",
+            hand=hand,
+            seat=seat,
+            dealer=dealer,
+            vul=vul,
+            ctx=ctx,
+            ourSystem=ourSystem,
+            theirSystem=theirSystem,
+            details=details,
+        )
+
+    @app.get("/lead")
+    @app.get("/seat/lead")
+    def seat_lead_endpoint(
+        hand: str | None = None,
+        seat: str | None = None,
+        dealer: str | None = None,
+        vul: str | None = "",
+        ctx: str | None = "",
+        ourSystem: str | None = None,
+        theirSystem: str | None = None,
+        ourCarding: str | None = None,
+        theirCarding: str | None = None,
+        matchtype: str | None = None,
+        tournament: str | None = None,
+        scoring: str | None = None,
+        board: str | None = None,
+        dealno: str | None = None,
+        details: str | None = None,
+    ) -> JSONResponse:
+        del ourCarding, theirCarding, matchtype, tournament, scoring, board, dealno
+        return _run_seat_step(
+            expected_phase="play",
+            hand=hand,
+            seat=seat,
+            dealer=dealer,
+            vul=vul,
+            ctx=ctx,
+            dummy=None,
+            played="",
+            ourSystem=ourSystem,
+            theirSystem=theirSystem,
+            details=details,
+        )
+
+    @app.get("/play")
+    @app.get("/seat/play")
+    def seat_play_endpoint(
+        hand: str | None = None,
+        dummy: str | None = None,
+        seat: str | None = None,
+        dealer: str | None = None,
+        vul: str | None = "",
+        ctx: str | None = "",
+        played: str | None = "",
+        ourSystem: str | None = None,
+        theirSystem: str | None = None,
+        ourCarding: str | None = None,
+        theirCarding: str | None = None,
+        matchtype: str | None = None,
+        tournament: str | None = None,
+        scoring: str | None = None,
+        board: str | None = None,
+        dealno: str | None = None,
+        details: str | None = None,
+    ) -> JSONResponse:
+        del ourCarding, theirCarding, matchtype, tournament, scoring, board, dealno
+        return _run_seat_step(
+            expected_phase="play",
+            hand=hand,
+            seat=seat,
+            dealer=dealer,
+            vul=vul,
+            ctx=ctx,
+            dummy=dummy,
+            played=played,
+            ourSystem=ourSystem,
+            theirSystem=theirSystem,
+            details=details,
+        )
+
     return app
 
 
