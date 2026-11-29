@@ -38,6 +38,20 @@ variable "strategist_location" {
   default     = "global"
 }
 
+variable "strategist_thinking_level" {
+  description = "Optional Gemini thinking level for Layer-1 Strategist (MINIMAL, LOW, MEDIUM, HIGH; null = model default)."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
+variable "evaluator_thinking_level" {
+  description = "Optional Gemini thinking level for Layer-2 Evaluator when evaluator_backend='gemini'."
+  type        = string
+  nullable    = true
+  default     = null
+}
+
 variable "evaluator_backend" {
   description = "Layer-2 Tactical Option Evaluator backend ('decisions', 'diffusion-gemma', or 'gemini')."
   type        = string

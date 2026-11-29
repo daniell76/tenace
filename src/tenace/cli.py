@@ -45,12 +45,37 @@ DEFAULT_DECISIONS_MODEL = "gemini-decision-1"
 DEFAULT_DIFFUSION_MODEL = "publishers/google/models/diffusiongemma-26b-a4b-it"
 DEFAULT_GEMINI_EVALUATOR_MODEL = "gemini-3.8-flash"
 
+ThinkingLevel = Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"]
+VALID_THINKING_LEVELS: tuple[str, ...] = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
+
+
+def normalize_thinking_level(value: Any, *, field_name: str = "thinking_level") -> ThinkingLevel | None:
+    """Normalize a Gemini thinking level string (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`) or None."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(
+            f"{field_name} must be one of {VALID_THINKING_LEVELS} or None, got {value!r}"
+        )
+    cleaned = value.strip().upper()
+    if cleaned in ("", "DEFAULT", "NONE", "AUTO"):
+        return None
+    if cleaned not in VALID_THINKING_LEVELS:
+        raise ValueError(
+            f"{field_name} must be one of {', '.join(VALID_THINKING_LEVELS)} (or 'default'), "
+            f"got {value!r}"
+        )
+    return cleaned  # type: ignore[return-value]
+
+
 _OPPONENT_TENACE_FLAGS: tuple[tuple[str, str], ...] = (
     ("opponent_strategist_location", "--opponent-strategist-location"),
     ("opponent_strategist_model", "--opponent-strategist-model"),
+    ("opponent_strategist_thinking_level", "--opponent-strategist-thinking-level"),
     ("opponent_evaluator_backend", "--opponent-evaluator-backend"),
     ("opponent_evaluator_location", "--opponent-evaluator-location"),
     ("opponent_evaluator_model", "--opponent-evaluator-model"),
+    ("opponent_evaluator_thinking_level", "--opponent-evaluator-thinking-level"),
     ("opponent_evaluator_endpoint_id", "--opponent-evaluator-endpoint-id"),
     ("opponent_decisions_auth", "--opponent-decisions-auth"),
     ("opponent_decisions_violation_threshold", "--opponent-decisions-violation-threshold"),
@@ -132,9 +157,11 @@ class ModelProfile(BaseModel):
     project: str | None = None
     strategist_location: str = "global"
     strategist_model: str = DEFAULT_STRATEGIST_MODEL
+    strategist_thinking_level: ThinkingLevel | None = None
     evaluator_backend: Literal["decisions", "diffusion-gemma", "gemini"] = "decisions"
     evaluator_location: str = "global"
     evaluator_model: str = DEFAULT_DECISIONS_MODEL
+    evaluator_thinking_level: ThinkingLevel | None = None
     evaluator_endpoint_id: str | None = None
     decisions_auth: Literal["vertex", "api-key"] = "vertex"
     decisions_violation_threshold: float = 0.70
@@ -169,6 +196,11 @@ class ModelProfile(BaseModel):
     def _validate_optional_strings(cls, value: str | None, info: Any) -> str | None:
         return _strip_optional_str(value, info.field_name)
 
+    @field_validator("strategist_thinking_level", "evaluator_thinking_level", mode="before")
+    @classmethod
+    def _validate_thinking_levels(cls, value: Any, info: Any) -> ThinkingLevel | None:
+        return normalize_thinking_level(value, field_name=info.field_name)
+
     @field_validator("decisions_violation_threshold")
     @classmethod
     def _check_threshold(cls, value: float) -> float:
@@ -191,10 +223,15 @@ class ModelProfile(BaseModel):
     def _short_eval_target(self) -> str:
         if self.evaluator_backend == "diffusion-gemma" and self.evaluator_endpoint_id is not None:
             return f"endpoint:{self.evaluator_endpoint_id}"
-        return self.evaluator_model.rsplit("/", 1)[-1]
+        target = self.evaluator_model.rsplit("/", 1)[-1]
+        if self.evaluator_backend == "gemini" and self.evaluator_thinking_level is not None:
+            return f"{target}@{self.evaluator_thinking_level}"
+        return target
 
     def short_label(self) -> str:
         short_strat = self.strategist_model.rsplit("/", 1)[-1]
+        if self.strategist_thinking_level is not None:
+            short_strat = f"{short_strat}@{self.strategist_thinking_level}"
         core = f"L1:{short_strat} | L2:{self.evaluator_backend}/{self._short_eval_target()}"
         if self.mode == "mock":
             return f"mock | {core}"
@@ -362,6 +399,10 @@ def build_arg_parser(env: Mapping[str, str] | None = None) -> argparse.ArgumentP
     default_strategist_model = (
         _opt_env(mapping, "TENACE_STRATEGIST_MODEL") or DEFAULT_STRATEGIST_MODEL
     )
+    default_strategist_thinking_level = normalize_thinking_level(
+        _opt_env(mapping, "TENACE_STRATEGIST_THINKING_LEVEL"),
+        field_name="TENACE_STRATEGIST_THINKING_LEVEL",
+    )
 
     default_evaluator_backend = _opt_env(mapping, "TENACE_EVALUATOR_BACKEND") or "decisions"
     if default_evaluator_backend not in ("decisions", "diffusion-gemma", "gemini"):
@@ -372,6 +413,10 @@ def build_arg_parser(env: Mapping[str, str] | None = None) -> argparse.ArgumentP
 
     default_evaluator_location = _opt_env(mapping, "TENACE_EVALUATOR_LOCATION")
     default_evaluator_model = _opt_env(mapping, "TENACE_EVALUATOR_MODEL")
+    default_evaluator_thinking_level = normalize_thinking_level(
+        _opt_env(mapping, "TENACE_EVALUATOR_THINKING_LEVEL"),
+        field_name="TENACE_EVALUATOR_THINKING_LEVEL",
+    )
     default_evaluator_endpoint_id = _opt_env(mapping, "TENACE_EVALUATOR_ENDPOINT_ID")
 
     default_decisions_auth = _opt_env(mapping, "TENACE_DECISIONS_AUTH") or "vertex"
@@ -440,6 +485,14 @@ def build_arg_parser(env: Mapping[str, str] | None = None) -> argparse.ArgumentP
         ),
     )
     parser.add_argument(
+        "--strategist-thinking-level",
+        default=default_strategist_thinking_level,
+        help=(
+            "Optional Gemini thinking level for Layer-1 Strategist "
+            "(MINIMAL, LOW, MEDIUM, HIGH, or default; env: $TENACE_STRATEGIST_THINKING_LEVEL)."
+        ),
+    )
+    parser.add_argument(
         "--evaluator-backend",
         choices=["decisions", "diffusion-gemma", "gemini"],
         default=default_evaluator_backend,
@@ -464,6 +517,14 @@ def build_arg_parser(env: Mapping[str, str] | None = None) -> argparse.ArgumentP
             f"per backend: '{DEFAULT_DECISIONS_MODEL}' for decisions, "
             f"'{DEFAULT_DIFFUSION_MODEL}' for diffusion-gemma, or "
             f"'{DEFAULT_GEMINI_EVALUATOR_MODEL}' for gemini)."
+        ),
+    )
+    parser.add_argument(
+        "--evaluator-thinking-level",
+        default=default_evaluator_thinking_level,
+        help=(
+            "Optional Gemini thinking level for Layer-2 Evaluator when --evaluator-backend gemini "
+            "(MINIMAL, LOW, MEDIUM, HIGH, or default; env: $TENACE_EVALUATOR_THINKING_LEVEL)."
         ),
     )
     parser.add_argument(
@@ -525,6 +586,11 @@ def build_arg_parser(env: Mapping[str, str] | None = None) -> argparse.ArgumentP
         help="Override Layer-1 Strategist model name for Team B (--opponent tenace).",
     )
     parser.add_argument(
+        "--opponent-strategist-thinking-level",
+        default=None,
+        help="Override Layer-1 Strategist thinking level for Team B (--opponent tenace).",
+    )
+    parser.add_argument(
         "--opponent-evaluator-backend",
         choices=["decisions", "diffusion-gemma", "gemini"],
         default=None,
@@ -539,6 +605,11 @@ def build_arg_parser(env: Mapping[str, str] | None = None) -> argparse.ArgumentP
         "--opponent-evaluator-model",
         default=None,
         help="Override Layer-2 Evaluator model identifier for Team B (--opponent tenace).",
+    )
+    parser.add_argument(
+        "--opponent-evaluator-thinking-level",
+        default=None,
+        help="Override Layer-2 Evaluator thinking level for Team B (--opponent tenace).",
     )
     parser.add_argument(
         "--opponent-evaluator-endpoint-id",
@@ -652,9 +723,11 @@ def resolve_model_profiles(
         project=args.project,
         strategist_location=args.strategist_location,
         strategist_model=args.strategist_model,
+        strategist_thinking_level=getattr(args, "strategist_thinking_level", None),
         evaluator_backend=args.evaluator_backend,
         evaluator_location=args.evaluator_location,
         evaluator_model=args.evaluator_model,
+        evaluator_thinking_level=getattr(args, "evaluator_thinking_level", None),
         evaluator_endpoint_id=args.evaluator_endpoint_id,
         decisions_auth=args.decisions_auth,
         decisions_violation_threshold=args.decisions_violation_threshold,
@@ -704,9 +777,19 @@ def resolve_model_profiles(
             if args.opponent_strategist_model is not None
             else team_a.strategist_model
         ),
+        strategist_thinking_level=(
+            args.opponent_strategist_thinking_level
+            if getattr(args, "opponent_strategist_thinking_level", None) is not None
+            else team_a.strategist_thinking_level
+        ),
         evaluator_backend=opp_backend,
         evaluator_location=opp_eval_location,
         evaluator_model=opp_eval_model,
+        evaluator_thinking_level=(
+            args.opponent_evaluator_thinking_level
+            if getattr(args, "opponent_evaluator_thinking_level", None) is not None
+            else (team_a.evaluator_thinking_level if same_backend else None)
+        ),
         evaluator_endpoint_id=opp_eval_endpoint_id,
         decisions_auth=opp_decisions_auth,
         decisions_violation_threshold=(
@@ -736,11 +819,14 @@ def build_clients_for_profile(
     if profile.mode == "mock":
         return HeuristicMockModelClient(), HeuristicMockModelClient()
 
-    strategist_client: StructuredModelClient = VertexGeminiClient(
-        project=profile.project,
-        location=profile.strategist_location,
-        model=profile.strategist_model,
-    )
+    strategist_kwargs: dict[str, Any] = {
+        "project": profile.project,
+        "location": profile.strategist_location,
+        "model": profile.strategist_model,
+    }
+    if profile.strategist_thinking_level is not None:
+        strategist_kwargs["thinking_level"] = profile.strategist_thinking_level
+    strategist_client: StructuredModelClient = VertexGeminiClient(**strategist_kwargs)
 
     evaluator_client: StructuredModelClient
     if profile.evaluator_backend == "decisions":
@@ -773,7 +859,7 @@ def build_clients_for_profile(
             location=profile.evaluator_location,
             model=profile.evaluator_model,
             temperature=0.2,
-            thinking_level="LOW",
+            thinking_level=profile.evaluator_thinking_level or "LOW",
         )
     else:
         raise ValueError(f"Unsupported evaluator_backend: {profile.evaluator_backend!r}")

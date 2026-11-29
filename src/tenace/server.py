@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+import hmac
 import logging
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import random
 import threading
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from google.api_core import exceptions as gcp_exceptions
@@ -42,8 +43,10 @@ from tenace.agent import TenaceAgent
 from tenace.cli import (
     DEFAULT_STRATEGIST_MODEL,
     ModelProfile,
+    ThinkingLevel,
     build_clients_for_profile,
     format_match_report,
+    normalize_thinking_level,
 )
 from tenace.domain.types import (
     BIDDING_ACTION_BASE,
@@ -176,9 +179,17 @@ def default_profile_from_env(env: Mapping[str, str] | None = None) -> ModelProfi
     strategist_model = (
         _opt_env(mapping, "TENACE_STRATEGIST_MODEL") or DEFAULT_STRATEGIST_MODEL
     )
+    strategist_thinking_level = normalize_thinking_level(
+        _opt_env(mapping, "TENACE_STRATEGIST_THINKING_LEVEL"),
+        field_name="TENACE_STRATEGIST_THINKING_LEVEL",
+    )
     evaluator_backend = _opt_env(mapping, "TENACE_EVALUATOR_BACKEND") or "decisions"
     evaluator_location = _opt_env(mapping, "TENACE_EVALUATOR_LOCATION")
     evaluator_model = _opt_env(mapping, "TENACE_EVALUATOR_MODEL")
+    evaluator_thinking_level = normalize_thinking_level(
+        _opt_env(mapping, "TENACE_EVALUATOR_THINKING_LEVEL"),
+        field_name="TENACE_EVALUATOR_THINKING_LEVEL",
+    )
     evaluator_endpoint_id = _opt_env(mapping, "TENACE_EVALUATOR_ENDPOINT_ID")
     decisions_auth = _opt_env(mapping, "TENACE_DECISIONS_AUTH") or "vertex"
 
@@ -190,9 +201,11 @@ def default_profile_from_env(env: Mapping[str, str] | None = None) -> ModelProfi
         project=project,
         strategist_location=strategist_location,
         strategist_model=strategist_model,
+        strategist_thinking_level=strategist_thinking_level,
         evaluator_backend=evaluator_backend,  # type: ignore[arg-type]
         evaluator_location=evaluator_location,  # type: ignore[arg-type]
         evaluator_model=evaluator_model,  # type: ignore[arg-type]
+        evaluator_thinking_level=evaluator_thinking_level,
         evaluator_endpoint_id=evaluator_endpoint_id,
         decisions_auth=decisions_auth,  # type: ignore[arg-type]
         decisions_violation_threshold=threshold,
@@ -1166,15 +1179,56 @@ def compute_table_state(req: TableStateRequest) -> TableStateResponse:
     )
 
 
+class AdminConfigResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_profile: str
+    dds_worlds: int
+    default_system: str
+    profile: dict[str, Any]
+    admin_auth_required: bool
+
+
+class AdminConfigUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    strategist_model: StrictStr | None = None
+    strategist_location: StrictStr | None = None
+    strategist_thinking_level: ThinkingLevel | None = None
+    evaluator_backend: Literal["decisions", "diffusion-gemma", "gemini"] | None = None
+    evaluator_model: StrictStr | None = None
+    evaluator_location: StrictStr | None = None
+    evaluator_thinking_level: ThinkingLevel | None = None
+    evaluator_endpoint_id: StrictStr | None = None
+    decisions_auth: Literal["vertex", "api-key"] | None = None
+    decisions_violation_threshold: float | None = None
+    dds_worlds: int | None = Field(default=None, ge=1, le=256)
+    default_system: StrictStr | None = None
+
+    @field_validator("strategist_thinking_level", "evaluator_thinking_level", mode="before")
+    @classmethod
+    def _normalize_thinking_levels(cls, value: Any, info: Any) -> ThinkingLevel | None:
+        return normalize_thinking_level(value, field_name=info.field_name)
+
+    @field_validator("dds_worlds", mode="before")
+    @classmethod
+    def _reject_bool_dds(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean value is not valid for dds_worlds")
+        return value
+
+
 def _profile_cache_key(profile: ModelProfile) -> tuple[Any, ...]:
     return (
         profile.mode,
         profile.project,
         profile.strategist_location,
         profile.strategist_model,
+        profile.strategist_thinking_level,
         profile.evaluator_backend,
         profile.evaluator_location,
         profile.evaluator_model,
+        profile.evaluator_thinking_level,
         profile.evaluator_endpoint_id,
         profile.decisions_auth,
         profile.decisions_violation_threshold,
@@ -1186,9 +1240,10 @@ def create_app(
     default_dds_worlds: int | None = None,
     skill_registry: SkillRegistry | None = None,
     default_system: str | None = None,
+    admin_token: str | None = None,
 ) -> FastAPI:
     """Create the stateless FastAPI service for Tenace on Google Cloud Run."""
-    resolved_profile = (
+    initial_profile = (
         default_profile if default_profile is not None else default_profile_from_env()
     )
     resolved_registry = (
@@ -1199,12 +1254,12 @@ def create_app(
         if default_system is not None
         else default_bidding_system_from_env()
     )
-    resolved_default_system = validate_skill_slug(raw_default_system)
+    initial_default_system = validate_skill_slug(raw_default_system)
     # Fail fast at startup if the configured default bidding system does not exist.
-    resolved_registry.load(resolved_default_system, allow_file_path=False)
+    resolved_registry.load(initial_default_system, allow_file_path=False)
 
     if default_dds_worlds is None:
-        resolved_dds_worlds = default_dds_worlds_from_env()
+        initial_dds_worlds = default_dds_worlds_from_env()
     else:
         if (
             isinstance(default_dds_worlds, bool)
@@ -1214,7 +1269,28 @@ def create_app(
             raise ValueError(
                 f"default_dds_worlds must be an integer >= 1, got {default_dds_worlds!r}"
             )
-        resolved_dds_worlds = default_dds_worlds
+        initial_dds_worlds = default_dds_worlds
+
+    resolved_admin_token = (
+        admin_token
+        if admin_token is not None
+        else _opt_env(os.environ, "TENACE_ADMIN_TOKEN")
+    )
+
+    config_lock = threading.Lock()
+    runtime_config: dict[str, Any] = {
+        "profile": initial_profile,
+        "dds_worlds": initial_dds_worlds,
+        "default_system": initial_default_system,
+    }
+
+    def get_runtime_config() -> tuple[ModelProfile, int, str]:
+        with config_lock:
+            return (
+                runtime_config["profile"],
+                runtime_config["dds_worlds"],
+                runtime_config["default_system"],
+            )
 
     client_cache_lock = threading.Lock()
     client_cache: OrderedDict[
@@ -1275,24 +1351,115 @@ def create_app(
     @app.get("/health")
     @app.get("/healthz")
     async def health() -> dict[str, Any]:
+        active_profile, active_dds_worlds, _ = get_runtime_config()
         return {
             "status": "ok",
             "service": "tenace",
             "version": SERVICE_VERSION,
-            "default_profile": resolved_profile.short_label(),
-            "mode": resolved_profile.mode,
-            "dds_worlds": resolved_dds_worlds,
-            "profile": resolved_profile.model_dump(mode="json"),
+            "default_profile": active_profile.short_label(),
+            "mode": active_profile.mode,
+            "dds_worlds": active_dds_worlds,
+            "profile": active_profile.model_dump(mode="json"),
         }
+
+    def _verify_admin_token(
+        x_admin_token: str | None,
+        authorization: str | None,
+    ) -> None:
+        if not resolved_admin_token:
+            return
+        candidate = x_admin_token
+        if candidate is None and authorization:
+            parts = authorization.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].lower() == "bearer":
+                candidate = parts[1].strip()
+        if not candidate or not hmac.compare_digest(candidate, resolved_admin_token):
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid or missing admin token",
+            )
+
+    @app.get("/v1/admin/config", response_model=AdminConfigResponse)
+    def get_admin_config_endpoint() -> AdminConfigResponse:
+        active_profile, active_dds_worlds, active_system = get_runtime_config()
+        return AdminConfigResponse(
+            default_profile=active_profile.short_label(),
+            dds_worlds=active_dds_worlds,
+            default_system=active_system,
+            profile=active_profile.model_dump(mode="json"),
+            admin_auth_required=bool(resolved_admin_token),
+        )
+
+    @app.patch("/v1/admin/config", response_model=AdminConfigResponse)
+    def update_admin_config_endpoint(
+        req: AdminConfigUpdateRequest,
+        x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+        authorization: str | None = Header(default=None, alias="Authorization"),
+    ) -> AdminConfigResponse:
+        _verify_admin_token(x_admin_token, authorization)
+        fields_set = req.model_fields_set
+        with config_lock:
+            current_profile: ModelProfile = runtime_config["profile"]
+            current_dds_worlds: int = runtime_config["dds_worlds"]
+            current_system: str = runtime_config["default_system"]
+
+            profile_data = current_profile.model_dump()
+            for field in (
+                "strategist_model",
+                "strategist_location",
+                "strategist_thinking_level",
+                "evaluator_backend",
+                "evaluator_model",
+                "evaluator_location",
+                "evaluator_thinking_level",
+                "evaluator_endpoint_id",
+                "decisions_auth",
+                "decisions_violation_threshold",
+            ):
+                if field in fields_set:
+                    profile_data[field] = getattr(req, field)
+
+            try:
+                next_profile = ModelProfile.model_validate(profile_data)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+            next_dds_worlds = (
+                req.dds_worlds
+                if ("dds_worlds" in fields_set and req.dds_worlds is not None)
+                else current_dds_worlds
+            )
+            if "default_system" in fields_set and req.default_system is not None:
+                try:
+                    slug = validate_skill_slug(req.default_system)
+                except ValueError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
+                resolve_skill_or_http_error(slug, is_caller_override=True)
+                next_system = slug
+            else:
+                next_system = current_system
+
+            runtime_config["profile"] = next_profile
+            runtime_config["dds_worlds"] = next_dds_worlds
+            runtime_config["default_system"] = next_system
+
+        return AdminConfigResponse(
+            default_profile=next_profile.short_label(),
+            dds_worlds=next_dds_worlds,
+            default_system=next_system,
+            profile=next_profile.model_dump(mode="json"),
+            admin_auth_required=bool(resolved_admin_token),
+        )
 
     @app.get("/v1/skills", response_model=SkillListResponse)
     def list_skills_endpoint() -> SkillListResponse:
+        _, _, active_system = get_runtime_config()
         try:
             skills = resolved_registry.list_skills()
         except ValueError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         return SkillListResponse(
-            default_system=resolved_default_system,
+            default_system=active_system,
             skills=skills,
         )
 
@@ -1357,9 +1524,10 @@ def create_app(
                 },
             )
 
-        active_profile = req.profile if req.profile is not None else resolved_profile
+        default_prof, default_worlds, default_sys = get_runtime_config()
+        active_profile = req.profile if req.profile is not None else default_prof
         active_dds_worlds = (
-            req.dds_worlds if req.dds_worlds is not None else resolved_dds_worlds
+            req.dds_worlds if req.dds_worlds is not None else default_worlds
         )
         strategist_client, evaluator_client = get_cached_clients(
             active_profile,
@@ -1374,7 +1542,7 @@ def create_app(
             ).to_convention_card()
         else:
             active_card = resolve_skill_or_http_error(
-                resolved_default_system,
+                default_sys,
                 is_caller_override=False,
             ).to_convention_card()
 
@@ -1429,13 +1597,14 @@ def create_app(
 
     @app.post("/v1/match", response_model=MatchResponse)
     def match_endpoint(req: MatchRequest) -> MatchResponse:
+        default_prof, default_worlds, default_sys = get_runtime_config()
         active_dds_worlds = (
-            req.dds_worlds if req.dds_worlds is not None else resolved_dds_worlds
+            req.dds_worlds if req.dds_worlds is not None else default_worlds
         )
         profile_a = (
             req.team_a_profile
             if req.team_a_profile is not None
-            else resolved_profile
+            else default_prof
         )
         strategist_a, evaluator_a = get_cached_clients(
             profile_a,
@@ -1443,7 +1612,7 @@ def create_app(
         )
 
         skill_a = resolve_skill_or_http_error(
-            req.team_a_system if req.team_a_system is not None else resolved_default_system,
+            req.team_a_system if req.team_a_system is not None else default_sys,
             is_caller_override=req.team_a_system is not None,
         )
         card_a = skill_a.to_convention_card()
@@ -1574,6 +1743,7 @@ def create_app(
         played: str | None = None,
         ourSystem: str | None = None,
         theirSystem: str | None = None,
+        thinkingLevel: str | None = None,
         details: str | None = None,
     ) -> JSONResponse:
         try:
@@ -1596,8 +1766,16 @@ def create_app(
 
             own_tokens = parse_pbn_hand(hand)
             dummy_tokens = parse_pbn_hand(dummy) if (expected_phase == "play" and dummy is not None) else None
-            our_sys = map_seat_system_name(ourSystem, default=resolved_default_system)
+            default_prof, _, default_sys = get_runtime_config()
+            our_sys = map_seat_system_name(ourSystem, default=default_sys)
             their_sys = map_seat_system_name(theirSystem, default=None)
+
+            override_profile: ModelProfile | None = None
+            if thinkingLevel is not None:
+                lvl = normalize_thinking_level(thinkingLevel, field_name="thinkingLevel")
+                override_profile = default_prof.model_copy(
+                    update={"strategist_thinking_level": lvl}
+                )
 
             req_obj = StepRequest(
                 seat=seat_enum.name,  # type: ignore[arg-type]
@@ -1605,6 +1783,7 @@ def create_app(
                 own_hand=own_tokens,
                 dummy_hand=dummy_tokens,
                 action_history=calls + played_tokens,
+                profile=override_profile,
                 bidding_system=our_sys,
                 opponent_bidding_system=their_sys,
                 bot="tenace",
@@ -1638,7 +1817,8 @@ def create_app(
     @app.get("/seat")
     @app.get("/seat/")
     def seat_capabilities_endpoint() -> dict[str, Any]:
-        return build_seat_capabilities(resolved_default_system)
+        _, _, active_system = get_runtime_config()
+        return build_seat_capabilities(active_system)
 
     @app.get("/bid")
     @app.get("/seat/bid")
@@ -1657,6 +1837,7 @@ def create_app(
         scoring: str | None = None,
         board: str | None = None,
         dealno: str | None = None,
+        thinkingLevel: str | None = None,
         details: str | None = None,
     ) -> JSONResponse:
         del ourCarding, theirCarding, matchtype, tournament, scoring, board, dealno
@@ -1669,6 +1850,7 @@ def create_app(
             ctx=ctx,
             ourSystem=ourSystem,
             theirSystem=theirSystem,
+            thinkingLevel=thinkingLevel,
             details=details,
         )
 
@@ -1689,6 +1871,7 @@ def create_app(
         scoring: str | None = None,
         board: str | None = None,
         dealno: str | None = None,
+        thinkingLevel: str | None = None,
         details: str | None = None,
     ) -> JSONResponse:
         del ourCarding, theirCarding, matchtype, tournament, scoring, board, dealno
@@ -1703,6 +1886,7 @@ def create_app(
             played="",
             ourSystem=ourSystem,
             theirSystem=theirSystem,
+            thinkingLevel=thinkingLevel,
             details=details,
         )
 
@@ -1725,6 +1909,7 @@ def create_app(
         scoring: str | None = None,
         board: str | None = None,
         dealno: str | None = None,
+        thinkingLevel: str | None = None,
         details: str | None = None,
     ) -> JSONResponse:
         del ourCarding, theirCarding, matchtype, tournament, scoring, board, dealno
@@ -1739,6 +1924,7 @@ def create_app(
             played=played,
             ourSystem=ourSystem,
             theirSystem=theirSystem,
+            thinkingLevel=thinkingLevel,
             details=details,
         )
 

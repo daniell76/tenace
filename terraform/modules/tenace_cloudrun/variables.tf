@@ -83,6 +83,30 @@ variable "strategist_location" {
   }
 }
 
+variable "strategist_thinking_level" {
+  description = "Optional Gemini thinking level for Layer-1 Strategist (MINIMAL, LOW, MEDIUM, HIGH; null = model default)."
+  type        = string
+  nullable    = true
+  default     = null
+
+  validation {
+    condition     = var.strategist_thinking_level == null ? true : contains(["MINIMAL", "LOW", "MEDIUM", "HIGH"], upper(trimspace(var.strategist_thinking_level)))
+    error_message = "strategist_thinking_level must be null or one of: MINIMAL, LOW, MEDIUM, HIGH."
+  }
+}
+
+variable "evaluator_thinking_level" {
+  description = "Optional Gemini thinking level for Layer-2 Evaluator when evaluator_backend='gemini' (MINIMAL, LOW, MEDIUM, HIGH; null = default LOW)."
+  type        = string
+  nullable    = true
+  default     = null
+
+  validation {
+    condition     = var.evaluator_thinking_level == null ? true : contains(["MINIMAL", "LOW", "MEDIUM", "HIGH"], upper(trimspace(var.evaluator_thinking_level)))
+    error_message = "evaluator_thinking_level must be null or one of: MINIMAL, LOW, MEDIUM, HIGH."
+  }
+}
+
 variable "evaluator_backend" {
   description = "Layer-2 Tactical Option Evaluator backend ('decisions', 'diffusion-gemma', or 'gemini')."
   type        = string

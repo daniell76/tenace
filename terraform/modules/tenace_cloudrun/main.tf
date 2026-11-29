@@ -11,9 +11,11 @@ locals {
   }
 
   optional_runtime_env = {
-    TENACE_EVALUATOR_MODEL       = var.evaluator_model
-    TENACE_EVALUATOR_LOCATION    = var.evaluator_location
-    TENACE_EVALUATOR_ENDPOINT_ID = var.evaluator_endpoint_id
+    TENACE_STRATEGIST_THINKING_LEVEL = var.strategist_thinking_level
+    TENACE_EVALUATOR_MODEL           = var.evaluator_model
+    TENACE_EVALUATOR_LOCATION        = var.evaluator_location
+    TENACE_EVALUATOR_THINKING_LEVEL  = var.evaluator_thinking_level
+    TENACE_EVALUATOR_ENDPOINT_ID     = var.evaluator_endpoint_id
   }
 
   runtime_env_map = merge(

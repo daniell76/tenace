@@ -13,9 +13,11 @@ module "tenace" {
   tenace_mode                      = var.tenace_mode
   strategist_model                 = var.strategist_model
   strategist_location              = var.strategist_location
+  strategist_thinking_level        = var.strategist_thinking_level
   evaluator_backend                = var.evaluator_backend
   evaluator_model                  = var.evaluator_model
   evaluator_location               = var.evaluator_location
+  evaluator_thinking_level         = var.evaluator_thinking_level
   evaluator_endpoint_id            = var.evaluator_endpoint_id
   decisions_auth                   = var.decisions_auth
   decisions_violation_threshold    = var.decisions_violation_threshold
