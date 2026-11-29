@@ -1721,6 +1721,7 @@ def create_app(
         SeatApiBadRequest,
         build_seat_capabilities,
         dealer_vul_to_board_number,
+        map_our_seat_system_name,
         map_seat_system_name,
         parse_ctx_to_tenace_calls,
         parse_pbn_hand,
@@ -1767,7 +1768,7 @@ def create_app(
             own_tokens = parse_pbn_hand(hand)
             dummy_tokens = parse_pbn_hand(dummy) if (expected_phase == "play" and dummy is not None) else None
             default_prof, _, default_sys = get_runtime_config()
-            our_sys = map_seat_system_name(ourSystem, default=default_sys)
+            our_sys = map_our_seat_system_name(ourSystem, default=default_sys)
             their_sys = map_seat_system_name(theirSystem, default=None)
 
             override_profile: ModelProfile | None = None

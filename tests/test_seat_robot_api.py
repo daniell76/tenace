@@ -22,12 +22,41 @@ def test_seat_api_capabilities_endpoint() -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["name"] == "Tenace"
-    assert "CCBA" in data["playsSystems"]
-    assert "21GF" in data["playsSystems"]
-    assert "SAYC" in data["playsSystems"]
+    assert data["playsSystems"] == ["21GF", "21GF-GIB"]
+    assert "SAYC" not in data["playsSystems"]
     assert "21GF-GIB" in data["readsSystems"]
+    assert "SAYC" in data["readsSystems"]
+    assert "PRECISION" in data["readsSystems"]
     assert "STANDARD" in data["cardings"]
-    assert data["defaults"]["ourSystem"] == "CCBA"
+    assert data["defaults"]["ourSystem"] == "21GF"
+    assert data["defaults"]["theirSystem"] == "21GF-GIB"
+
+    # Unsupported ourSystem (e.g., ACOL) is rejected with 400 while 21GF/21GF-GIB succeed
+    r_ok = client.get(
+        "/seat/bid",
+        params={
+            "hand": "AK97543.K.T3.AK7",
+            "seat": "S",
+            "dealer": "N",
+            "vul": "None",
+            "ctx": "----",
+            "ourSystem": "21GF-GIB",
+            "theirSystem": "PRECISION",
+        },
+    )
+    assert r_ok.status_code == 200
+    r_bad = client.get(
+        "/seat/bid",
+        params={
+            "hand": "AK97543.K.T3.AK7",
+            "seat": "S",
+            "dealer": "N",
+            "vul": "None",
+            "ctx": "----",
+            "ourSystem": "ACOL",
+        },
+    )
+    assert r_bad.status_code == 400
 
 
 def test_seat_api_parsers_and_board_bijection() -> None:

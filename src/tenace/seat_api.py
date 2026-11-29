@@ -16,6 +16,7 @@ __all__ = [
     "SeatApiBadRequest",
     "build_seat_capabilities",
     "dealer_vul_to_board_number",
+    "map_our_seat_system_name",
     "map_seat_system_name",
     "parse_ctx_to_tenace_calls",
     "parse_pbn_hand",
@@ -30,13 +31,18 @@ _SUIT_LETTERS = ("S", "H", "D", "C")
 _VALID_RANKS = frozenset("AKQJT98765432")
 
 SEAT_API_PLAYS_SYSTEMS: tuple[str, ...] = (
-    "CCBA",
     "21GF",
-    "SAYC",
-    "PRECISION",
-    "ACOL",
-    "POLISH_CLUB",
+    "21GF-GIB",
 )
+
+_OUR_SYSTEM_ALIASES: dict[str, str] = {
+    "21GF": "ccba",
+    "2/1": "ccba",
+    "2/1GF": "ccba",
+    "21GF-GIB": "ccba",
+    "GIB-BBO": "ccba",
+    "CCBA": "ccba",
+}
 
 SEAT_API_READS_SYSTEMS: tuple[str, ...] = (
     "CCBA",
@@ -114,17 +120,15 @@ class SeatApiBadRequest(ValueError):
 
 def build_seat_capabilities(default_system: str = "ccba") -> dict[str, object]:
     """Return the BEN / Brill Seat Robot API capability advertisement."""
-    our_default = default_system.strip().upper()
-    if our_default not in SEAT_API_PLAYS_SYSTEMS:
-        our_default = "CCBA"
+    del default_system
     return {
         "name": "Tenace",
         "playsSystems": list(SEAT_API_PLAYS_SYSTEMS),
         "readsSystems": list(SEAT_API_READS_SYSTEMS),
         "cardings": list(SEAT_API_CARDINGS),
         "defaults": {
-            "ourSystem": our_default,
-            "theirSystem": "21GF",
+            "ourSystem": "21GF",
+            "theirSystem": "21GF-GIB",
             "ourCarding": "STANDARD",
             "theirCarding": "STANDARD",
         },
@@ -250,6 +254,19 @@ def parse_played_cards(played: str | None) -> list[str]:
             raise SeatApiBadRequest(f"Invalid played card '{clean[i:i+2]}'")
         out.append(f"{suit_ch}:{rank_ch}")
     return out
+
+
+def map_our_seat_system_name(name: str | None, *, default: str | None = "ccba") -> str | None:
+    """Map Seat Robot API `ourSystem` to Tenace's 2/1 GF (`ccba`) engine, rejecting others."""
+    if name is None or not name.strip():
+        return default
+    key = name.strip().upper()
+    if key in _OUR_SYSTEM_ALIASES:
+        return _OUR_SYSTEM_ALIASES[key]
+    raise SeatApiBadRequest(
+        f"Unsupported ourSystem '{name}'. Tenace plays 2/1 Game Forcing only: "
+        f"{', '.join(SEAT_API_PLAYS_SYSTEMS)}"
+    )
 
 
 def map_seat_system_name(name: str | None, *, default: str | None = None) -> str | None:
