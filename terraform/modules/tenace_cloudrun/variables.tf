@@ -64,7 +64,7 @@ variable "tenace_mode" {
 variable "strategist_model" {
   description = "Layer-1 Strategist Vertex AI model identifier."
   type        = string
-  default     = "gemini-4-argon"
+  default     = "gemini-4-neon"
 
   validation {
     condition     = trimspace(var.strategist_model) != ""

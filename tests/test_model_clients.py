@@ -236,7 +236,7 @@ def test_vertex_gemini_client_parses_structured_response():
         genai_client=fake_genai,
     )
     assert isinstance(client, StructuredModelClient)
-    assert client.model == "gemini-4-argon"
+    assert client.model == "gemini-4-neon"
 
     result = client.generate_structured(
         system_prompt="You are a Bridge strategist.",
@@ -247,7 +247,7 @@ def test_vertex_gemini_client_parses_structured_response():
     assert result.phase == "auction"
     assert result.plan_summary == "Investigate 4-4 heart fit"
     assert result.revision == 1
-    assert captured["model"] == "gemini-4-argon"
+    assert captured["model"] == "gemini-4-neon"
     assert captured["contents"].startswith("North opened 1C, East passed.")
     assert "Respond ONLY with a single valid JSON object matching this JSON Schema:" in captured["contents"]
     assert captured["config"].system_instruction == "You are a Bridge strategist."
@@ -272,7 +272,7 @@ def test_vertex_gemini_client_parses_structured_response():
     assert vertex_payload["generationConfig"]["responseMimeType"] == "application/json"
     assert "responseJsonSchema" not in vertex_payload["generationConfig"]
 
-    # Layer-2 thinking configuration (thinking_level="LOW" on gemini-3.8-flash / gemini-4-argon)
+    # Layer-2 thinking configuration (thinking_level="LOW" on gemini-3.8-flash / gemini-4-neon)
     low_client = VertexGeminiClient(
         model="gemini-3.8-flash",
         thinking_level="LOW",
@@ -283,7 +283,7 @@ def test_vertex_gemini_client_parses_structured_response():
     assert str(captured["config"].thinking_config.thinking_level).endswith("LOW")
 
     zero_budget_client = VertexGeminiClient(
-        model="gemini-4-argon",
+        model="gemini-4-neon",
         thinking_budget=0,
         genai_client=fake_genai,
     )
@@ -914,12 +914,12 @@ def test_model_clients_strip_and_reject_blank_strings_and_env_api_key_fallback(
     vg = VertexGeminiClient(
         project="  proj-1  ",
         location="  global  ",
-        model="  gemini-4-argon  ",
+        model="  gemini-4-neon  ",
         genai_client=dummy_genai,
     )
     assert vg.project == "proj-1"
     assert vg.location == "global"
-    assert vg.model == "gemini-4-argon"
+    assert vg.model == "gemini-4-neon"
     for blank in ("", "   "):
         with pytest.raises(ValueError, match="model"):
             VertexGeminiClient(model=blank, genai_client=dummy_genai)

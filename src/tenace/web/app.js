@@ -205,7 +205,7 @@
       mode: "vertex",
       project: null,
       strategist_location: "global",
-      strategist_model: "gemini-4-argon",
+      strategist_model: "gemini-4-neon",
       evaluator_backend: "decisions",
       evaluator_location: "global",
       evaluator_model: "gemini-decision-1",
@@ -221,7 +221,7 @@
     const strategistModel =
       cleanTrim(safeConfig.strategist_model) ||
       cleanTrim(base.strategist_model) ||
-      "gemini-4-argon";
+      "gemini-4-neon";
     const evaluatorBackend =
       cleanTrim(safeConfig.evaluator_backend) ||
       cleanTrim(base.evaluator_backend) ||
@@ -453,24 +453,24 @@
       return;
     }
     dom.profileModeSelect.value = prof.mode || "vertex";
-    dom.strategistModelInput.value = prof.strategist_model || "gemini-4-argon";
+    dom.strategistModelInput.value = prof.strategist_model || "gemini-4-neon";
     dom.evaluatorBackendSelect.value = prof.evaluator_backend || "decisions";
     dom.evaluatorModelInput.value = prof.evaluator_model || "gemini-decision-1";
     dom.ddsWorldsInput.value = String(clampInt(state.serverDdsWorlds, 1, 64, 8));
 
     dom.labTeamAMode.value = prof.mode || "vertex";
     dom.labTeamABackend.value = prof.evaluator_backend || "decisions";
-    dom.labTeamAStrategist.value = prof.strategist_model || "gemini-4-argon";
+    dom.labTeamAStrategist.value = prof.strategist_model || "gemini-4-neon";
     dom.labTeamAEvaluator.value = prof.evaluator_model || "gemini-decision-1";
 
     const teamBBackend = prof.evaluator_backend || "gemini";
     dom.labTeamBMode.value = prof.mode || "vertex";
     dom.labTeamBBackend.value = teamBBackend;
     dom.labTeamBStrategist.value =
-      prof.strategist_model === "gemini-3.8-flash" ? "gemini-4-argon" : "gemini-3.8-flash";
+      prof.strategist_model === "gemini-3.8-flash" ? "gemini-4-neon" : "gemini-3.8-flash";
     dom.labTeamBEvaluator.value =
-      teamBBackend === "gemini" && prof.evaluator_model !== "gemini-4-argon"
-        ? "gemini-4-argon"
+      teamBBackend === "gemini" && prof.evaluator_model !== "gemini-4-neon"
+        ? "gemini-4-neon"
         : defaultEvaluatorModelForBackend(teamBBackend, prof);
 
     const defSys = state.defaultSystem || "sayc";

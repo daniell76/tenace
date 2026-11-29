@@ -163,7 +163,7 @@ gcloud run jobs execute tenace-bench-dev \
 
 ## Optional Secret Manager Wiring (`decisions_auth = "api-key"`)
 
-By default, Tenace authenticates to Vertex AI (`gemini-4-argon` and `gemini-decision-1`) via the dedicated Cloud Run runtime Service Account (`roles/aiplatform.user`) with zero API keys. To authenticate `gemini-decision-1` using an AI Studio auth key without ever hardcoding keys in scripts or `.tfvars`, store the key in Secret Manager and pass `gemini_api_key_secret_id`:
+By default, Tenace authenticates to Vertex AI (`gemini-4-neon` and `gemini-decision-1`) via the dedicated Cloud Run runtime Service Account (`roles/aiplatform.user`) with zero API keys. To authenticate `gemini-decision-1` using an AI Studio auth key without ever hardcoding keys in scripts or `.tfvars`, store the key in Secret Manager and pass `gemini_api_key_secret_id`:
 
 ```bash
 # 1. Create the secret once (automatic replication)

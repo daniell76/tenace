@@ -199,7 +199,7 @@ def test_health_exposes_structured_model_profile_for_client_autoconfig() -> None
         mode="vertex",
         project="sample-cloud-project",
         strategist_location="global",
-        strategist_model="gemini-4-argon",
+        strategist_model="gemini-4-neon",
         evaluator_backend="gemini",
         evaluator_location="global",
         evaluator_model="gemini-3.8-flash",
@@ -342,7 +342,7 @@ const serverProf = {
   mode: "vertex",
   project: "cloud-run-active-proj",
   strategist_location: "global",
-  strategist_model: "gemini-4-argon",
+  strategist_model: "gemini-4-neon",
   evaluator_backend: "gemini",
   evaluator_location: "global",
   evaluator_model: "gemini-3.8-flash",
@@ -355,7 +355,7 @@ assert.equal(
   helpers.buildProfilePayload(
     {
       mode: "vertex",
-      strategist_model: "gemini-4-argon",
+      strategist_model: "gemini-4-neon",
       evaluator_backend: "gemini",
       evaluator_model: "gemini-3.8-flash",
     },
@@ -402,7 +402,7 @@ const blankFallbackExplicit = helpers.buildProfilePayload(
   true
 );
 assert.equal(blankFallbackExplicit.mode, "vertex");
-assert.equal(blankFallbackExplicit.strategist_model, "gemini-4-argon");
+assert.equal(blankFallbackExplicit.strategist_model, "gemini-4-neon");
 assert.equal(blankFallbackExplicit.evaluator_backend, "diffusion-gemma");
 assert.equal(blankFallbackExplicit.evaluator_model, "custom-diff");
 assert.equal(blankFallbackExplicit.evaluator_endpoint_id, null);
@@ -475,7 +475,7 @@ function getEl(id) {
     if (id === "seed-input") el.value = "42";
     if (id === "dds-worlds-input") el.value = "4";
     if (id === "profile-mode-select") el.value = "mock";
-    if (id === "strategist-model-input") el.value = "gemini-4-argon";
+    if (id === "strategist-model-input") el.value = "gemini-4-neon";
     if (id === "evaluator-backend-select") el.value = "gemini";
     if (id === "evaluator-model-input") el.value = "gemini-custom-eval";
     if (id === "lab-boards-input") el.value = "2";
@@ -568,14 +568,14 @@ const northAiTurnState = {
       status: "ok",
       service: "tenace",
       version: "0.1.0",
-      default_profile: "mock | L1:gemini-4-argon | L2:gemini/gemini-custom-eval",
+      default_profile: "mock | L1:gemini-4-neon | L2:gemini/gemini-custom-eval",
       mode: "mock",
       dds_worlds: 4,
       profile: {
         mode: "mock",
         project: "proj-test",
         strategist_location: "global",
-        strategist_model: "gemini-4-argon",
+        strategist_model: "gemini-4-neon",
         evaluator_backend: "gemini",
         evaluator_location: "global",
         evaluator_model: "gemini-custom-eval",

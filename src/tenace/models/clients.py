@@ -132,7 +132,7 @@ class VertexGeminiClient:
         self,
         project: str | None = None,
         location: str = "global",
-        model: str = "gemini-4-argon",
+        model: str = "gemini-4-neon",
         temperature: float = 0.2,
         thinking_level: Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"] | None = None,
         thinking_budget: int | None = None,

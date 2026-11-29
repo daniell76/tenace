@@ -1,6 +1,6 @@
 # Tenace: 3-Layer Neuro-Symbolic Contract Bridge AI
 
-**Tenace** is a fair-play, three-layer neuro-symbolic Contract Bridge agent built on [OpenSpiel](https://github.com/google-deepmind/open_spiel) (`bridge`), configurable **Vertex AI Gemini** event-driven strategic planning (`gemini-4-argon` default), and configurable **Layer-2 Tactical Option Evaluators** (**Gemini Decisions API** `gemini-decision-1` zero-output-token prefill scoring, **DiffusionGemma** parallel denoising, or **Gemini 3.8 Flash** `gemini-3.8-flash` with low thinking), grounded by constrained double-dummy infostate rollouts and an anti-blunder gate.
+**Tenace** is a fair-play, three-layer neuro-symbolic Contract Bridge agent built on [OpenSpiel](https://github.com/google-deepmind/open_spiel) (`bridge`), configurable **Vertex AI Gemini** event-driven strategic planning (`gemini-4-neon` default), and configurable **Layer-2 Tactical Option Evaluators** (**Gemini Decisions API** `gemini-decision-1` zero-output-token prefill scoring, **DiffusionGemma** parallel denoising, or **Gemini 3.8 Flash** `gemini-3.8-flash` with low thinking), grounded by constrained double-dummy infostate rollouts and an anti-blunder gate.
 
 ## Architecture
 
@@ -14,7 +14,7 @@ Layer 3 — Symbolic Rule Fact Tracker & Action Collapser (`tenace.layer3_rules`
    │
    ▼
 Layer 1 — Event-Driven Strategist (`tenace.layer1_strategist`, Configurable Gemini)
-   ├── Default: `gemini-4-argon` (supports `gemini-4-carbon`, `gemini-3.8-flash`, etc.)
+   ├── Default: `gemini-4-neon` (supports `gemini-4-carbon`, `gemini-3.8-flash`, etc.)
    ├── Runs ONLY on board start, phase transition, dummy reveal, surprise void, or Layer-2 interrupt
    ├── Produces structured `StrategyState` (plan, assumptions, hard seat HCP/suit-length constraints)
    │
@@ -28,7 +28,7 @@ Layer 2 — Tactical Option Evaluator (`tenace.layer2_evaluator.TacticalOptionEv
    ├── Configurable backends:
    │     • `decisions` (default): `gemini-decision-1` via `client.decisions.create` (0 output tokens!)
    │     • `diffusion-gemma`: `DiffusionGemma` (`diffusiongemma-26b-a4b-it` MaaS or Vertex Endpoint)
-   │     • `gemini`: `VertexGeminiClient` (`gemini-3.8-flash` with `thinking_level="LOW"`, or `gemini-4-argon`)
+   │     • `gemini`: `VertexGeminiClient` (`gemini-3.8-flash` with `thinking_level="LOW"`, or `gemini-4-neon`)
    ├── Scores all legal candidates simultaneously in `[0.0, 1.0]`
    ├── Closed-Loop Interrupt: if `assumption_violated=True`, triggers 1 immediate Layer-1 replan + re-eval
    │
@@ -69,7 +69,7 @@ uv run tenace-match --mode mock --boards 2 --dds-worlds 8
 Authenticate with Google Cloud Application Default Credentials (`gcloud auth application-default login`) and run against live models (`--evaluator-location` and `--evaluator-model` auto-resolve per backend when omitted):
 
 ```bash
-# Default: Layer-1 Gemini 4 Argon (gemini-4-argon, global)
+# Default: Layer-1 Gemini 4 Neon (gemini-4-neon, global)
 #        + Layer-2 Gemini Decisions API (gemini-decision-1, global, 0 output tokens!)
 uv run tenace-match --project your-gcp-project-id --boards 4
 
@@ -115,11 +115,11 @@ uv run tenace-match \
   --opponent-evaluator-backend diffusion-gemma \
   --boards 8
 
-# Compare Layer-1 Strategists: gemini-4-argon (Team A) vs gemini-3.8-flash (Team B)
+# Compare Layer-1 Strategists: gemini-4-neon (Team A) vs gemini-3.8-flash (Team B)
 # (Omitted --opponent-* flags automatically inherit Team A's configuration!)
 uv run tenace-match \
   --project your-gcp-project-id \
-  --strategist-model gemini-4-argon \
+  --strategist-model gemini-4-neon \
   --opponent tenace \
   --opponent-strategist-model gemini-3.8-flash \
   --boards 8
@@ -265,11 +265,11 @@ from tenace.layer3_rules import RuleDDSEvaluator
 
 PROJECT_ID = "your-gcp-project-id"
 
-# Layer 1: Event-driven strategic planner (Gemini 4 Argon on Vertex AI)
+# Layer 1: Event-driven strategic planner (Gemini 4 Neon on Vertex AI)
 strategist_client = VertexGeminiClient(
     project=PROJECT_ID,
     location="global",
-    model="gemini-4-argon",
+    model="gemini-4-neon",
     temperature=0.2,
 )
 

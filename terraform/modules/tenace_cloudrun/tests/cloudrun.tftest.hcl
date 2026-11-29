@@ -42,8 +42,8 @@ run "default_decisions_service_and_job" {
   assert {
     condition = (
       { for e in google_cloud_run_v2_service.api.template[0].containers[0].env : e.name => e.value if e.value != null }
-    )["TENACE_STRATEGIST_MODEL"] == "gemini-4-argon"
-    error_message = "Expected default TENACE_STRATEGIST_MODEL = gemini-4-argon."
+    )["TENACE_STRATEGIST_MODEL"] == "gemini-4-neon"
+    error_message = "Expected default TENACE_STRATEGIST_MODEL = gemini-4-neon."
   }
 
   assert {

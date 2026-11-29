@@ -140,7 +140,7 @@ def test_domain_package_reexports():
 def test_seat_constraint_coerces_bridge_card_strings_in_likely_cards():
     from tenace.domain.types import StrategyState
 
-    # Exact payload style observed from live gemini-4-argon on seed=100 & seed=200!
+    # Exact payload style observed from live gemini-4-neon on seed=100 & seed=200!
     sc_colon = SeatConstraint.model_validate(
         {
             "seat": "NORTH",

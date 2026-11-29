@@ -414,9 +414,9 @@ def test_format_match_report_imp_margin_winner_and_tie():
         single_tenace,
         team_a_name="Tenace",
         team_b_name="Baseline",
-        team_a_profile="L1:gemini-4-argon | L2:decisions/gemini-decision-1",
+        team_a_profile="L1:gemini-4-neon | L2:decisions/gemini-decision-1",
     )
-    assert "Team A  : Tenace (L1:gemini-4-argon | L2:decisions/gemini-decision-1)" in report_single
+    assert "Team A  : Tenace (L1:gemini-4-neon | L2:decisions/gemini-decision-1)" in report_single
     assert "Team B  :" not in report_single
     assert "Tenace: strategist_calls=" not in report_single
 
@@ -440,12 +440,12 @@ def test_format_match_report_imp_margin_winner_and_tie():
         h2h_summary,
         team_a_name="Tenace-A",
         team_b_name="Tenace-B",
-        team_a_profile="L1:gemini-4-argon | L2:decisions/gemini-decision-1",
-        team_b_profile="L1:gemini-4-argon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it",
+        team_a_profile="L1:gemini-4-neon | L2:decisions/gemini-decision-1",
+        team_b_profile="L1:gemini-4-neon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it",
     )
-    assert "Team A  : Tenace-A (L1:gemini-4-argon | L2:decisions/gemini-decision-1)" in report_h2h
+    assert "Team A  : Tenace-A (L1:gemini-4-neon | L2:decisions/gemini-decision-1)" in report_h2h
     assert (
-        "Team B  : Tenace-B (L1:gemini-4-argon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it)"
+        "Team B  : Tenace-B (L1:gemini-4-neon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it)"
         in report_h2h
     )
     assert "Tenace-A: strategist_calls=5, evaluator_calls=8, forced_moves=2" in report_h2h
@@ -467,7 +467,7 @@ def test_cli_parser_defaults_to_vertex_and_gcp_env(monkeypatch):
     assert args.mode == "vertex"
     assert args.project == "my-bridge-gcp-proj"
     assert args.strategist_location == "global"
-    assert args.strategist_model == "gemini-4-argon"
+    assert args.strategist_model == "gemini-4-neon"
     assert args.evaluator_backend == "decisions"
     assert args.evaluator_location is None
     assert args.evaluator_model is None
@@ -488,25 +488,25 @@ def test_cli_parser_defaults_to_vertex_and_gcp_env(monkeypatch):
     assert dec_profile.evaluator_backend == "decisions"
     assert dec_profile.evaluator_location == "global"
     assert dec_profile.evaluator_model == "gemini-decision-1"
-    assert dec_profile.short_label() == "L1:gemini-4-argon | L2:decisions/gemini-decision-1"
+    assert dec_profile.short_label() == "L1:gemini-4-neon | L2:decisions/gemini-decision-1"
 
     diff_profile = ModelProfile(evaluator_backend="diffusion-gemma")
     assert diff_profile.evaluator_location == "us-central1"
     assert diff_profile.evaluator_model == "publishers/google/models/diffusiongemma-26b-a4b-it"
     assert (
         diff_profile.short_label()
-        == "L1:gemini-4-argon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it"
+        == "L1:gemini-4-neon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it"
     )
 
     gem_profile = ModelProfile(evaluator_backend="gemini")
     assert gem_profile.evaluator_location == "global"
     assert gem_profile.evaluator_model == "gemini-3.8-flash"
-    assert gem_profile.short_label() == "L1:gemini-4-argon | L2:gemini/gemini-3.8-flash"
+    assert gem_profile.short_label() == "L1:gemini-4-neon | L2:gemini/gemini-3.8-flash"
 
     mock_profile = ModelProfile(mode="mock")
     assert (
         mock_profile.short_label()
-        == "mock | L1:gemini-4-argon | L2:decisions/gemini-decision-1"
+        == "mock | L1:gemini-4-neon | L2:decisions/gemini-decision-1"
     )
 
     # Unset or empty GOOGLE_CLOUD_PROJECT defaults to None (resolved via ADC or --project)
@@ -559,7 +559,7 @@ def test_cli_vertex_mode_wires_gemini_and_diffusion_gemma_clients(monkeypatch):
     assert gemini_inits[0] == {
         "project": "proj-decisions",
         "location": "global",
-        "model": "gemini-4-argon",
+        "model": "gemini-4-neon",
     }
     assert len(decisions_inits) == 1
     assert decisions_inits[0] == {
@@ -661,7 +661,7 @@ def test_cli_vertex_mode_wires_gemini_and_diffusion_gemma_clients(monkeypatch):
     assert rc2 == 0
     assert len(diffusion_inits) == 0
     assert len(gemini_inits) == 2
-    assert gemini_inits[0]["model"] == "gemini-4-argon"
+    assert gemini_inits[0]["model"] == "gemini-4-neon"
     assert "thinking_level" not in gemini_inits[0]
     assert "thinking_budget" not in gemini_inits[0]
     assert gemini_inits[1] == {
@@ -672,7 +672,7 @@ def test_cli_vertex_mode_wires_gemini_and_diffusion_gemma_clients(monkeypatch):
         "thinking_level": "LOW",
     }
 
-    # 5. --evaluator-backend gemini WITH explicit gemini-4-argon override -> thinking_level="LOW"
+    # 5. --evaluator-backend gemini WITH explicit gemini-4-neon override -> thinking_level="LOW"
     gemini_inits.clear()
     rc3 = run_cli(
         [
@@ -683,7 +683,7 @@ def test_cli_vertex_mode_wires_gemini_and_diffusion_gemma_clients(monkeypatch):
             "--evaluator-backend",
             "gemini",
             "--evaluator-model",
-            "gemini-4-argon",
+            "gemini-4-neon",
             "--boards",
             "1",
             "--dds-worlds",
@@ -696,7 +696,7 @@ def test_cli_vertex_mode_wires_gemini_and_diffusion_gemma_clients(monkeypatch):
     assert gemini_inits[1] == {
         "project": "proj-gamma",
         "location": "global",
-        "model": "gemini-4-argon",
+        "model": "gemini-4-neon",
         "temperature": 0.2,
         "thinking_level": "LOW",
     }
@@ -720,7 +720,7 @@ def test_cli_vertex_mode_wires_gemini_and_diffusion_gemma_clients(monkeypatch):
         mode="mock",
         project="proj",
         strategist_location="global",
-        strategist_model="gemini-4-argon",
+        strategist_model="gemini-4-neon",
         evaluator_backend="decisions",
         evaluator_location="global",
         evaluator_model="gemini-decision-1",
@@ -755,7 +755,7 @@ def test_cli_head_to_head_tenace_opponent_compares_two_model_profiles(monkeypatc
     monkeypatch.setattr(cli_mod, "DiffusionGemmaClient", FakeDiffusionClient)
     monkeypatch.setattr(cli_mod, "GeminiDecisionsClient", FakeDecisionsClient)
 
-    # 1. Vertex head-to-head: Team A (gemini-4-argon + decisions/gemini-decision-1)
+    # 1. Vertex head-to-head: Team A (gemini-4-neon + decisions/gemini-decision-1)
     #    vs Team B (gemini-3.8-flash + diffusion-gemma/diffusiongemma-26b-a4b-it)
     rc_vertex = run_cli(
         [
@@ -778,7 +778,7 @@ def test_cli_head_to_head_tenace_opponent_compares_two_model_profiles(monkeypatc
     )
     assert rc_vertex == 0
     assert len(gemini_inits) == 2
-    assert gemini_inits[0]["model"] == "gemini-4-argon"
+    assert gemini_inits[0]["model"] == "gemini-4-neon"
     assert gemini_inits[1]["model"] == "gemini-3.8-flash"
     assert len(decisions_inits) == 1
     assert decisions_inits[0] == {
@@ -798,7 +798,7 @@ def test_cli_head_to_head_tenace_opponent_compares_two_model_profiles(monkeypatc
 
     out_vertex = capsys.readouterr().out
     assert "Matchup : Tenace-A vs Tenace-B" in out_vertex
-    assert "Team A  : Tenace-A (L1:gemini-4-argon | L2:decisions/gemini-decision-1)" in out_vertex
+    assert "Team A  : Tenace-A (L1:gemini-4-neon | L2:decisions/gemini-decision-1)" in out_vertex
     assert (
         "Team B  : Tenace-B (L1:gemini-3.8-flash | L2:diffusion-gemma/diffusiongemma-26b-a4b-it)"
         in out_vertex
@@ -825,11 +825,11 @@ def test_cli_head_to_head_tenace_opponent_compares_two_model_profiles(monkeypatc
     out_mock = capsys.readouterr().out
     assert "Matchup : Tenace-A vs Tenace-B" in out_mock
     assert (
-        "Team A  : Tenace-A (mock | L1:gemini-4-argon | L2:decisions/gemini-decision-1)"
+        "Team A  : Tenace-A (mock | L1:gemini-4-neon | L2:decisions/gemini-decision-1)"
         in out_mock
     )
     assert (
-        "Team B  : Tenace-B (mock | L1:gemini-4-argon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it)"
+        "Team B  : Tenace-B (mock | L1:gemini-4-neon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it)"
         in out_mock
     )
     assert "Tenace-A: strategist_calls=" in out_mock
@@ -924,7 +924,7 @@ def test_model_profile_endpoint_and_decisions_auth_backend_compatibility_and_sho
         evaluator_endpoint_id="  ep-12345  ",
     )
     assert ep_profile.evaluator_endpoint_id == "ep-12345"
-    assert ep_profile.short_label() == "L1:gemini-4-argon | L2:diffusion-gemma/endpoint:ep-12345"
+    assert ep_profile.short_label() == "L1:gemini-4-neon | L2:diffusion-gemma/endpoint:ep-12345"
 
     mock_ep_profile = ModelProfile(
         mode="mock",
@@ -933,7 +933,7 @@ def test_model_profile_endpoint_and_decisions_auth_backend_compatibility_and_sho
     )
     assert (
         mock_ep_profile.short_label()
-        == "mock | L1:gemini-4-argon | L2:diffusion-gemma/endpoint:ep-999"
+        == "mock | L1:gemini-4-neon | L2:diffusion-gemma/endpoint:ep-999"
     )
 
     full_path_profile = ModelProfile(
@@ -1008,7 +1008,7 @@ def test_model_profile_strips_strings_and_rejects_blank_values(monkeypatch):
     padded = ModelProfile(
         project="  my-proj  ",
         strategist_location="  global  ",
-        strategist_model="  gemini-4-argon  ",
+        strategist_model="  gemini-4-neon  ",
         evaluator_backend="diffusion-gemma",
         evaluator_location="  us-central1  ",
         evaluator_model="  publishers/google/models/diffusiongemma-26b-a4b-it  ",
@@ -1016,7 +1016,7 @@ def test_model_profile_strips_strings_and_rejects_blank_values(monkeypatch):
     )
     assert padded.project == "my-proj"
     assert padded.strategist_location == "global"
-    assert padded.strategist_model == "gemini-4-argon"
+    assert padded.strategist_model == "gemini-4-neon"
     assert padded.evaluator_location == "us-central1"
     assert padded.evaluator_model == "publishers/google/models/diffusiongemma-26b-a4b-it"
     assert padded.evaluator_endpoint_id == "ep-42"
@@ -1065,8 +1065,8 @@ def test_format_match_report_renders_per_team_telemetry_when_team_b_profile_pres
         zero_b_summary,
         team_a_name="Tenace-A",
         team_b_name="Tenace-B",
-        team_a_profile="L1:gemini-4-argon | L2:decisions/gemini-decision-1",
-        team_b_profile="L1:gemini-4-argon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it",
+        team_a_profile="L1:gemini-4-neon | L2:decisions/gemini-decision-1",
+        team_b_profile="L1:gemini-4-neon | L2:diffusion-gemma/diffusiongemma-26b-a4b-it",
     )
     assert "Tenace-A: strategist_calls=2, evaluator_calls=2, forced_moves=4" in h2h_report
     assert "Tenace-B: strategist_calls=0, evaluator_calls=0, forced_moves=0" in h2h_report
@@ -1165,7 +1165,7 @@ def test_cli_honors_tenace_cloudrun_env_vars_and_cli_overrides_and_rejects_inval
     assert blank_args.project is None
     assert blank_args.mode == "vertex"
     assert blank_args.strategist_location == "global"
-    assert blank_args.strategist_model == "gemini-4-argon"
+    assert blank_args.strategist_model == "gemini-4-neon"
     assert blank_args.evaluator_backend == "decisions"
     assert blank_args.evaluator_location is None
     assert blank_args.evaluator_model is None

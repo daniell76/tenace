@@ -115,7 +115,7 @@ def test_server_env_cache_key_and_admin_config_api_hot_update() -> None:
     r_patch = client.patch(
         "/v1/admin/config",
         json={
-            "strategist_model": "gemini-4-argon",
+            "strategist_model": "gemini-3.8-flash",
             "strategist_thinking_level": "LOW",
             "evaluator_thinking_level": "MEDIUM",
             "dds_worlds": 8,
@@ -124,7 +124,7 @@ def test_server_env_cache_key_and_admin_config_api_hot_update() -> None:
     )
     assert r_patch.status_code == 200
     updated = r_patch.json()
-    assert updated["profile"]["strategist_model"] == "gemini-4-argon"
+    assert updated["profile"]["strategist_model"] == "gemini-3.8-flash"
     assert updated["profile"]["strategist_thinking_level"] == "LOW"
     assert updated["profile"]["evaluator_thinking_level"] == "MEDIUM"
     assert updated["dds_worlds"] == 8

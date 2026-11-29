@@ -40,7 +40,7 @@ from tenace.skills import (
 
 T = TypeVar("T", bound=BaseModel)
 
-DEFAULT_STRATEGIST_MODEL = "gemini-4-argon"
+DEFAULT_STRATEGIST_MODEL = "gemini-4-neon"
 DEFAULT_DECISIONS_MODEL = "gemini-decision-1"
 DEFAULT_DIFFUSION_MODEL = "publishers/google/models/diffusiongemma-26b-a4b-it"
 DEFAULT_GEMINI_EVALUATOR_MODEL = "gemini-3.8-flash"

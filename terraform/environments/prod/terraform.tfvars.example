@@ -1,7 +1,7 @@
 project_id          = "your-gcp-project-id"
 region              = "us-central1"
 container_image     = "us-central1-docker.pkg.dev/your-gcp-project-id/tenace/tenace:latest"
-strategist_model    = "gemini-4-argon"
+strategist_model    = "gemini-4-neon"
 strategist_location = "global"
 evaluator_backend   = "decisions"
 evaluator_model     = "gemini-decision-1"

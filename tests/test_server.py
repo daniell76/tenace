@@ -123,7 +123,7 @@ def test_env_profile_dds_worlds_and_server_bind_helpers(
     assert prof.mode == "vertex"
     assert prof.project is None
     assert prof.strategist_location == "global"
-    assert prof.strategist_model == "gemini-4-argon"
+    assert prof.strategist_model == "gemini-4-neon"
     assert prof.evaluator_backend == "decisions"
     assert prof.evaluator_location == "global"
     assert prof.evaluator_model == "gemini-decision-1"
@@ -206,7 +206,7 @@ def test_healthz_reports_default_profile_and_env_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TENACE_MODE", "mock")
-    monkeypatch.setenv("TENACE_STRATEGIST_MODEL", "gemini-4-argon")
+    monkeypatch.setenv("TENACE_STRATEGIST_MODEL", "gemini-4-neon")
     monkeypatch.setenv("TENACE_EVALUATOR_BACKEND", "gemini")
     monkeypatch.setenv("TENACE_DDS_WORLDS", "6")
 
@@ -218,7 +218,7 @@ def test_healthz_reports_default_profile_and_env_configuration(
         "status": "ok",
         "service": "tenace",
         "version": "0.1.0",
-        "default_profile": "mock | L1:gemini-4-argon | L2:gemini/gemini-3.8-flash",
+        "default_profile": "mock | L1:gemini-4-neon | L2:gemini/gemini-3.8-flash",
         "mode": "mock",
         "dds_worlds": 6,
         "profile": default_profile_from_env().model_dump(mode="json"),
