@@ -11,8 +11,8 @@ import random
 import threading
 from typing import Any, Literal
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from google.api_core import exceptions as gcp_exceptions
 from google.genai import errors as genai_errors
@@ -1235,12 +1235,18 @@ def _profile_cache_key(profile: ModelProfile) -> tuple[Any, ...]:
     )
 
 
+def _is_seat_api_path(path: str) -> bool:
+    return path in ("/seat", "/seat/", "/bid", "/lead", "/play") or path.startswith("/seat/")
+
+
 def create_app(
     default_profile: ModelProfile | None = None,
     default_dds_worlds: int | None = None,
     skill_registry: SkillRegistry | None = None,
     default_system: str | None = None,
     admin_token: str | None = None,
+    seat_api_token: str | None = None,
+    seat_api_only: bool | None = None,
 ) -> FastAPI:
     """Create the stateless FastAPI service for Tenace on Google Cloud Run."""
     initial_profile = (
@@ -1276,6 +1282,16 @@ def create_app(
         if admin_token is not None
         else _opt_env(os.environ, "TENACE_ADMIN_TOKEN")
     )
+    resolved_seat_api_token = (
+        seat_api_token
+        if seat_api_token is not None
+        else _opt_env(os.environ, "TENACE_SEAT_API_TOKEN")
+    )
+    if seat_api_only is not None:
+        resolved_seat_api_only = bool(seat_api_only)
+    else:
+        raw_seat_only = _opt_env(os.environ, "TENACE_SEAT_API_ONLY")
+        resolved_seat_api_only = (raw_seat_only or "").lower() in ("1", "true", "yes")
 
     config_lock = threading.Lock()
     runtime_config: dict[str, Any] = {
@@ -1324,6 +1340,58 @@ def create_app(
         version=SERVICE_VERSION,
         description="Stateless 3-Layer Neuro-Symbolic Contract Bridge HTTP API.",
     )
+
+    @app.middleware("http")
+    async def seat_api_cors_and_auth_middleware(request: Request, call_next: Any) -> Response:
+        path = request.url.path
+        is_seat = _is_seat_api_path(path)
+
+        if is_seat and request.method.upper() == "OPTIONS":
+            return Response(
+                status_code=204,
+                headers={
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Headers": "Authorization",
+                    "Access-Control-Allow-Methods": "GET",
+                },
+            )
+
+        if is_seat and resolved_seat_api_token:
+            auth_header = request.headers.get("authorization") or ""
+            parts = auth_header.strip().split(None, 1)
+            if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+                return JSONResponse(
+                    {"error": "Missing or invalid Authorization Bearer token"},
+                    status_code=401,
+                    headers={"Access-Control-Allow-Origin": "*"},
+                )
+            if not hmac.compare_digest(parts[1].strip(), resolved_seat_api_token):
+                return JSONResponse(
+                    {"error": "Invalid bearer token"},
+                    status_code=403,
+                    headers={"Access-Control-Allow-Origin": "*"},
+                )
+
+        if not is_seat and resolved_seat_api_only:
+            if path not in ("/health", "/healthz", "/v1/admin/config"):
+                return JSONResponse(
+                    {"error": "Endpoint disabled in seat-API-only mode"},
+                    status_code=403,
+                    headers={"Access-Control-Allow-Origin": "*"},
+                )
+
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            logger.exception("Unhandled server error on %s", path)
+            return JSONResponse(
+                {"error": f"Internal server error: {exc}"},
+                status_code=500,
+                headers={"Access-Control-Allow-Origin": "*"},
+            )
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        return response
+
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
     @app.get("/", include_in_schema=False)
