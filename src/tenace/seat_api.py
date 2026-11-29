@@ -39,8 +39,8 @@ _OUR_SYSTEM_ALIASES: dict[str, str] = {
     "21GF": "ccba",
     "2/1": "ccba",
     "2/1GF": "ccba",
-    "21GF-GIB": "ccba",
-    "GIB-BBO": "ccba",
+    "21GF-GIB": "21gf_gib",
+    "GIB-BBO": "21gf_gib",
     "CCBA": "ccba",
 }
 
@@ -75,8 +75,8 @@ _SYSTEM_ALIASES: dict[str, str] = {
     "21GF": "21gf",
     "2/1": "21gf",
     "2/1GF": "21gf",
-    "21GF-GIB": "21gf",
-    "GIB-BBO": "21gf",
+    "21GF-GIB": "21gf_gib",
+    "GIB-BBO": "21gf_gib",
     "SAYC": "sayc",
     "PRECISION": "precision",
     "MECKWELL": "precision",

@@ -1313,6 +1313,14 @@ def create_app(
         tuple[Any, ...], tuple[StructuredModelClient, StructuredModelClient]
     ] = OrderedDict()
 
+    # Fair-play per-(board, seat, own_hand) play-phase strategy cache for the
+    # stateless Seat Robot API (/seat/play). Keyed strictly by public auction +
+    # acting seat + acting seat's own hand so Tricks 2-13 reuse Trick 1's plan
+    # (replanning only on genuine surprises) with zero cross-seat leakage.
+    seat_strategy_lock = threading.Lock()
+    seat_strategy_cache: OrderedDict[tuple[Any, ...], StrategyState] = OrderedDict()
+    max_seat_strategies = 256
+
     def get_cached_clients(
         profile: ModelProfile,
         *,
@@ -1846,18 +1854,43 @@ def create_app(
                     update={"strategist_thinking_level": lvl}
                 )
 
+            effective_prof = override_profile if override_profile is not None else default_prof
+            seat_cache_key: tuple[Any, ...] | None = None
+            cached_prior_strategy: StrategyState | None = None
+            if expected_phase == "play" and dummy_tokens is not None:
+                seat_cache_key = (
+                    board_num,
+                    tuple(calls),
+                    seat_enum.name,
+                    tuple(own_tokens),
+                    our_sys,
+                    their_sys,
+                    _profile_cache_key(effective_prof),
+                )
+                with seat_strategy_lock:
+                    cached_prior_strategy = seat_strategy_cache.get(seat_cache_key)
+                    if cached_prior_strategy is not None:
+                        seat_strategy_cache.move_to_end(seat_cache_key)
+
             req_obj = StepRequest(
                 seat=seat_enum.name,  # type: ignore[arg-type]
                 board_number=board_num,
                 own_hand=own_tokens,
                 dummy_hand=dummy_tokens,
                 action_history=calls + played_tokens,
+                prior_strategy=cached_prior_strategy,
                 profile=override_profile,
                 bidding_system=our_sys,
                 opponent_bidding_system=their_sys,
                 bot="tenace",
             )
             step_resp = step_endpoint(req_obj)
+            if seat_cache_key is not None and step_resp.strategy is not None:
+                with seat_strategy_lock:
+                    seat_strategy_cache[seat_cache_key] = step_resp.strategy
+                    seat_strategy_cache.move_to_end(seat_cache_key)
+                    while len(seat_strategy_cache) > max_seat_strategies:
+                        seat_strategy_cache.popitem(last=False)
         except SeatApiBadRequest as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         except HTTPException as exc:

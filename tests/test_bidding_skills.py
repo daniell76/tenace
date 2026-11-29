@@ -92,7 +92,7 @@ def test_builtin_bidding_skills_discovery_and_schema() -> None:
     registry = SkillRegistry()
     metas = registry.list_skills()
     ids = {m.id for m in metas}
-    assert ids == {"21gf", "acol", "ccba", "polish_club", "precision", "sayc"}
+    assert ids == {"21gf", "21gf_gib", "acol", "ccba", "polish_club", "precision", "sayc"}
     for meta in metas:
         assert isinstance(meta, BiddingSkillMeta)
         assert meta.is_builtin is True
