@@ -165,6 +165,7 @@ class BoardFactSnapshot(BaseModel):
     contract_level: int = Field(default=0, ge=0, le=7)
     ns_vulnerable: bool = False
     ew_vulnerable: bool = False
+    scoring_mode: Literal["IMP", "MP"] = "IMP"
     known_voids: dict[Seat, set[Suit]] = Field(default_factory=dict)
     surprise_events: list[str] = Field(default_factory=list)
 
@@ -201,6 +202,7 @@ class RuleFactTracker:
         state: pyspiel.State,
         observer: Seat,
         prev_voids: dict[Seat, set[Suit]] | None = None,
+        scoring_mode: Literal["IMP", "MP"] = "IMP",
     ) -> BoardFactSnapshot:
         observer = Seat(observer)
         raw_phase = state.current_phase()
@@ -305,6 +307,7 @@ class RuleFactTracker:
             contract_level=contract_level,
             ns_vulnerable=ns_vul,
             ew_vulnerable=ew_vul,
+            scoring_mode=scoring_mode,
             known_voids=known_voids,
             surprise_events=surprise_events,
         )

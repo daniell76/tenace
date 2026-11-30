@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 
 import pyspiel
 
@@ -252,8 +252,10 @@ class TenaceAgent:
         convention_card: ConventionCard = SAYC_CONVENTION_CARD,
         opponent_convention_card: ConventionCard | None = None,
         max_play_replans: int = 3,
+        scoring_mode: Literal["IMP", "MP"] = "IMP",
     ) -> None:
         self.seat = Seat(seat)
+        self.scoring_mode: Literal["IMP", "MP"] = scoring_mode
         self.tracker = RuleFactTracker()
         self.opponent_convention_card = opponent_convention_card
         self.strategist = StrategistEngine(
@@ -314,6 +316,7 @@ class TenaceAgent:
             state,
             self.seat,
             prev_voids=self._prev_voids,
+            scoring_mode=self.scoring_mode,
         )
 
         is_defending_signal_spot = (
@@ -458,6 +461,7 @@ class TenaceAgent:
             strategy=self.strategy,
             system_id=card_system_id,
             opponent_system_id=opp_system_id,
+            scoring_mode=self.scoring_mode,
         )
 
         # Post-dummy 0-LLM DDS fast path: once dummy is seen and Trick 2 has completed,
@@ -469,7 +473,10 @@ class TenaceAgent:
             and self._dummy_seen
             and not strategy_updated_this_turn
         ):
-            unique_play = self.dds_evaluator.unique_viable_play_action(scored_candidates)
+            unique_play = self.dds_evaluator.unique_viable_play_action(
+                scored_candidates,
+                scoring_mode=self.scoring_mode,
+            )
             if unique_play is not None:
                 self.forced_moves += 1
                 return unique_play
@@ -513,6 +520,7 @@ class TenaceAgent:
                 strategy=self.strategy,
                 system_id=card_system_id,
                 opponent_system_id=opp_system_id,
+                scoring_mode=self.scoring_mode,
             )
             decision = self.evaluator.evaluate(
                 facts,
@@ -552,6 +560,7 @@ class TenaceAgent:
                 scored_candidates,
                 decision,
                 phase="play",
+                scoring_mode=self.scoring_mode,
                 preferred_action=lead_pref,
                 play_preferred_ev_margin=45.0,
                 play_preferred_mp_margin=0.10,
@@ -564,6 +573,7 @@ class TenaceAgent:
             scored_candidates,
             decision,
             phase="play",
+            scoring_mode=self.scoring_mode,
             play_ev_weight=0.82,
             play_ev_scale=35.0,
             partner_winning_trick_card=partner_win_card,

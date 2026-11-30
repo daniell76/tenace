@@ -266,6 +266,7 @@ class StepRequest(BaseModel):
     opponent_convention_card: ConventionCard | None = None
     dds_worlds: int | None = Field(default=None, ge=1, le=256)
     seed: int = Field(default=42, ge=0, le=_MAX_INT32)
+    scoring_mode: Literal["IMP", "MP"] = "IMP"
     bot: Literal["tenace", "baseline"] = "tenace"
 
     @field_validator("seat", mode="before")
@@ -1649,6 +1650,7 @@ def create_app(
             ),
             convention_card=active_card,
             opponent_convention_card=opponent_card,
+            scoring_mode=req.scoring_mode,
         )
         if req.prior_strategy is not None:
             agent.strategy = req.prior_strategy
@@ -1809,6 +1811,7 @@ def create_app(
         parse_ctx_to_tenace_calls,
         parse_pbn_hand,
         parse_played_cards,
+        parse_scoring_mode,
         parse_seat_letter,
         parse_vuln,
         tenace_call_to_seat_bid,
@@ -1827,6 +1830,8 @@ def create_app(
         played: str | None = None,
         ourSystem: str | None = None,
         theirSystem: str | None = None,
+        matchtype: str | None = None,
+        scoring: str | None = None,
         thinkingLevel: str | None = None,
         details: str | None = None,
     ) -> JSONResponse:
@@ -1853,6 +1858,7 @@ def create_app(
             default_prof, _, default_sys = get_runtime_config()
             our_sys = map_our_seat_system_name(ourSystem, default=default_sys)
             their_sys = map_seat_system_name(theirSystem, default=None)
+            scoring_mode = parse_scoring_mode(matchtype, scoring)
 
             override_profile: ModelProfile | None = None
             if thinkingLevel is not None:
@@ -1886,6 +1892,7 @@ def create_app(
                 tuple(played_tokens),
                 our_sys,
                 their_sys,
+                scoring_mode,
                 prof_key,
             )
             with seat_response_lock:
@@ -1917,6 +1924,7 @@ def create_app(
                         sorted_own,
                         our_sys,
                         their_sys,
+                        scoring_mode,
                         prof_key,
                     )
                     with seat_strategy_lock:
@@ -1939,6 +1947,7 @@ def create_app(
                     profile=override_profile,
                     bidding_system=our_sys,
                     opponent_bidding_system=their_sys,
+                    scoring_mode=scoring_mode,
                     seed=det_seed,
                     bot="tenace",
                 )
@@ -2005,7 +2014,7 @@ def create_app(
         thinkingLevel: str | None = None,
         details: str | None = None,
     ) -> JSONResponse:
-        del ourCarding, theirCarding, matchtype, tournament, scoring, board, dealno
+        del ourCarding, theirCarding, tournament, board, dealno
         return _run_seat_step(
             expected_phase="auction",
             hand=hand,
@@ -2015,6 +2024,8 @@ def create_app(
             ctx=ctx,
             ourSystem=ourSystem,
             theirSystem=theirSystem,
+            matchtype=matchtype,
+            scoring=scoring,
             thinkingLevel=thinkingLevel,
             details=details,
         )
@@ -2039,7 +2050,7 @@ def create_app(
         thinkingLevel: str | None = None,
         details: str | None = None,
     ) -> JSONResponse:
-        del ourCarding, theirCarding, matchtype, tournament, scoring, board, dealno
+        del ourCarding, theirCarding, tournament, board, dealno
         return _run_seat_step(
             expected_phase="play",
             hand=hand,
@@ -2051,6 +2062,8 @@ def create_app(
             played="",
             ourSystem=ourSystem,
             theirSystem=theirSystem,
+            matchtype=matchtype,
+            scoring=scoring,
             thinkingLevel=thinkingLevel,
             details=details,
         )
@@ -2077,7 +2090,7 @@ def create_app(
         thinkingLevel: str | None = None,
         details: str | None = None,
     ) -> JSONResponse:
-        del ourCarding, theirCarding, matchtype, tournament, scoring, board, dealno
+        del ourCarding, theirCarding, tournament, board, dealno
         return _run_seat_step(
             expected_phase="play",
             hand=hand,
@@ -2089,6 +2102,8 @@ def create_app(
             played=played,
             ourSystem=ourSystem,
             theirSystem=theirSystem,
+            matchtype=matchtype,
+            scoring=scoring,
             thinkingLevel=thinkingLevel,
             details=details,
         )

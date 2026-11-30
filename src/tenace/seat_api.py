@@ -7,6 +7,8 @@ actions back into BEN-compatible JSON (`{"bid": ...}` / `{"card": ...}`).
 """
 from __future__ import annotations
 
+from typing import Literal
+
 from tenace.domain.types import Seat
 
 __all__ = [
@@ -21,6 +23,7 @@ __all__ = [
     "parse_ctx_to_tenace_calls",
     "parse_pbn_hand",
     "parse_played_cards",
+    "parse_scoring_mode",
     "parse_seat_letter",
     "parse_vuln",
     "tenace_call_to_seat_bid",
@@ -293,3 +296,17 @@ def tenace_call_to_seat_bid(label: str) -> str:
 
 def tenace_card_to_seat_card(label: str) -> str:
     return label.strip().replace(":", "").upper()
+
+
+def parse_scoring_mode(
+    matchtype: str | None = None,
+    scoring: str | None = None,
+) -> Literal["IMP", "MP"]:
+    """Normalize BEN/Brill `matchtype` or `scoring` query parameter to `'IMP'` or `'MP'`."""
+    raw = matchtype if (matchtype is not None and matchtype.strip()) else scoring
+    if raw is None or not raw.strip():
+        return "IMP"
+    norm = raw.strip().upper()
+    if norm in ("MP", "MP%", "MATCHPOINTS", "MATCHPOINT", "PAIRS"):
+        return "MP"
+    return "IMP"

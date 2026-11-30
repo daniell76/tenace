@@ -198,7 +198,7 @@ def format_known_voids(known_voids: dict[Seat, set[Suit]]) -> str:
 
 
 def format_vulnerability(facts: BoardFactSnapshot) -> str:
-    """Return side-relative vulnerability & Duplicate IMP scoring header."""
+    """Return side-relative vulnerability & scoring mode header (IMP or MP)."""
     ns_v, ew_v = facts.ns_vulnerable, facts.ew_vulnerable
     if ns_v and ew_v:
         label = "Both (All)"
@@ -213,7 +213,14 @@ def format_vulnerability(facts: BoardFactSnapshot) -> str:
     them_vul = ew_v if obs_is_ns else ns_v
     us_str = "VULNERABLE" if us_vul else "Non-vul"
     them_str = "VULNERABLE" if them_vul else "Non-vul"
-    return f"Scoring: Duplicate IMPs | Vul: {label} (Us: {us_str}, Opponents: {them_str})"
+    if facts.scoring_mode == "MP":
+        scoring_str = (
+            "Matchpoints (MP — every overtrick/undertrick & NT-over-minor partscore "
+            "matters heavily; avoid speculative slams)"
+        )
+    else:
+        scoring_str = "Duplicate IMPs"
+    return f"Scoring: {scoring_str} | Vul: {label} (Us: {us_str}, Opponents: {them_str})"
 
 
 def format_play_state(facts: BoardFactSnapshot) -> tuple[str, str, str]:

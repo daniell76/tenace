@@ -33,10 +33,49 @@ from tenace.layer3_rules.tracker import trick_winner
 
 __all__ = [
     "RuleDDSEvaluator",
+    "compute_mp_pairwise_evs",
     "infer_symbolic_auction_constraints",
     "score_bridge_contract",
     "solve_play_world_scores",
 ]
+
+
+def compute_mp_pairwise_evs(
+    payoffs_by_action: dict[int, list[float]],
+    *,
+    scale: float = 400.0,
+) -> dict[int, float]:
+    """Compute scaled pairwise Matchpoints EV across resampled worlds.
+
+    For each world `w` and candidate action `a`, counts wins (1.0), ties (0.5),
+    and losses (0.0) against every other candidate action `b != a`, averaged over
+    worlds and multiplied by `scale` (default `400.0`, matching duplicate-score
+    EV gate/blending magnitudes so a 20% MP edge = 80.0 points).
+    """
+    actions = list(payoffs_by_action.keys())
+    if not actions:
+        return {}
+    if len(actions) == 1:
+        return {actions[0]: 0.5 * scale}
+    num_worlds = len(payoffs_by_action[actions[0]])
+    if num_worlds == 0:
+        return {a: 0.5 * scale for a in actions}
+    denom = float(num_worlds * (len(actions) - 1))
+    out: dict[int, float] = {}
+    for a in actions:
+        pa = payoffs_by_action[a]
+        pts = 0.0
+        for b in actions:
+            if b == a:
+                continue
+            pb = payoffs_by_action[b]
+            for va, vb in zip(pa, pb, strict=True):
+                if va > vb:
+                    pts += 1.0
+                elif va == vb:
+                    pts += 0.5
+        out[a] = scale * (pts / denom)
+    return out
 
 _OBS_VUL_RE = re.compile(r"^Vul:\s*(None|N/S|E/W|All)\s*$", re.MULTILINE)
 
@@ -1238,6 +1277,7 @@ class RuleDDSEvaluator:
         system_id: str | None = None,
         opponent_system_id: str | None = None,
         target_worlds: int | None = None,
+        scoring_mode: Literal["IMP", "MP"] = "IMP",
     ) -> list[CandidateOption]:
         observer = Seat(observer)
         if len(candidates) <= 1:
@@ -1338,7 +1378,7 @@ class RuleDDSEvaluator:
         solved_worlds: list[dict[int, float] | None] = [
             solve_play_world_scores(world, observer) for world in worlds
         ]
-        scored: list[CandidateOption] = []
+        payoffs_by_action: dict[int, list[float]] = {}
         for cand in candidates:
             payoffs: list[float] = []
             for world, seed, score_map in zip(worlds, world_seeds, solved_worlds, strict=True):
@@ -1353,7 +1393,21 @@ class RuleDDSEvaluator:
                             rollout_seed=seed,
                         )
                     )
-            ev = float(np.mean(payoffs))
+            payoffs_by_action[cand.action] = payoffs
+
+        mp_evs = (
+            compute_mp_pairwise_evs(payoffs_by_action)
+            if scoring_mode == "MP"
+            else None
+        )
+        scored: list[CandidateOption] = []
+        for cand in candidates:
+            payoffs = payoffs_by_action[cand.action]
+            ev = (
+                mp_evs[cand.action]
+                if mp_evs is not None
+                else float(np.mean(payoffs))
+            )
             make_prob = float(
                 np.mean([1.0 if p > 0.0 else (0.5 if p == 0.0 else 0.0) for p in payoffs])
             )
@@ -1365,6 +1419,8 @@ class RuleDDSEvaluator:
     def unique_viable_play_action(
         self,
         candidates: list[CandidateOption],
+        *,
+        scoring_mode: Literal["IMP", "MP"] = "IMP",
     ) -> int | None:
         """Return the sole legal action surviving both make_prob & EV blunder gates, or None."""
         if len(candidates) <= 1:
@@ -1374,7 +1430,7 @@ class RuleDDSEvaluator:
             for c in candidates
             if c.make_prob is not None and math.isfinite(c.make_prob)
         ]
-        if probs:
+        if probs and scoring_mode != "MP":
             best_prob = max(probs)
             threshold = best_prob - self.max_make_prob_drop
             viable = [
@@ -1407,6 +1463,7 @@ class RuleDDSEvaluator:
         decision: TacticalDecision | None = None,
         *,
         phase: Literal["play", "auction"] = "play",
+        scoring_mode: Literal["IMP", "MP"] = "IMP",
         preferred_action: int | None = None,
         auction_tie_margin: float = 0.15,
         play_preferred_ev_margin: float | None = None,
@@ -1454,7 +1511,7 @@ class RuleDDSEvaluator:
             for c in candidates
             if c.make_prob is not None and math.isfinite(c.make_prob)
         ]
-        if probs:
+        if probs and scoring_mode != "MP":
             best_prob = max(probs)
             threshold = best_prob - self.max_make_prob_drop
             viable = [
