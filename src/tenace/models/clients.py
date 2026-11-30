@@ -133,7 +133,8 @@ class VertexGeminiClient:
         project: str | None = None,
         location: str = "global",
         model: str = "gemini-4-neon",
-        temperature: float = 0.2,
+        temperature: float = 0.0,
+        seed: int | None = 42,
         thinking_level: Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"] | None = None,
         thinking_budget: int | None = None,
         max_parse_retries: int = 2,
@@ -172,6 +173,7 @@ class VertexGeminiClient:
         self.location = cleaned_location
         self.model = cleaned_model
         self.temperature = float(temperature)
+        self.seed = seed
         self.thinking_level = thinking_level
         self.thinking_budget = thinking_budget
         self.max_parse_retries = max_parse_retries
@@ -207,6 +209,7 @@ class VertexGeminiClient:
                 config=genai_types.GenerateContentConfig(
                     system_instruction=system_prompt,
                     temperature=self.temperature,
+                    seed=self.seed,
                     thinking_config=thinking_cfg,
                     response_mime_type="application/json",
                 ),

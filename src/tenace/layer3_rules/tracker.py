@@ -42,6 +42,7 @@ def collapse_equivalent_actions(
     played_cards: set[int] | None = None,
     *,
     preserve_signals: bool = False,
+    preserve_ak_lead: bool = False,
 ) -> list[CandidateOption]:
     if played_cards is not None and any(c < 0 or c >= NUM_CARDS for c in played_cards):
         raise ValueError("played_cards entries must be valid card IDs in [0, 51]")
@@ -92,9 +93,11 @@ def collapse_equivalent_actions(
 
         for grp in groups:
             ordered = sorted(grp, reverse=True)
-            # When defending with signal preservation enabled, split touching spot groups
-            # (top card <= Ten, rank <= 8) into [highest, lowest] so defenders can signal
-            # attitude (high encourages / low discourages) and count (high-low = even).
+            # When defending with signal preservation enabled:
+            # 1. Split touching spot groups (top card <= Ten, rank <= 8) into [highest, lowest]
+            #    so defenders can signal attitude/count and lead low from small doubletons.
+            # 2. Split touching Ace-King (ranks 12, 11) into [A, K] so opening-lead agreements
+            #    (e.g., GIB King from AK vs NT vs standard Ace from AK) can be expressed.
             if preserve_signals and len(ordered) >= 2 and card_rank(ordered[0]) <= 8:
                 hi = ordered[0]
                 lo = ordered[-1]
@@ -110,6 +113,28 @@ def collapse_equivalent_actions(
                         action=lo,
                         label=action_label(lo),
                         equivalent_actions=[lo],
+                    )
+                )
+            elif (
+                preserve_ak_lead
+                and len(ordered) >= 2
+                and card_rank(ordered[0]) == 12
+                and card_rank(ordered[1]) == 11
+            ):
+                ace = ordered[0]
+                king = ordered[1]
+                options.append(
+                    CandidateOption(
+                        action=ace,
+                        label=action_label(ace),
+                        equivalent_actions=[ace],
+                    )
+                )
+                options.append(
+                    CandidateOption(
+                        action=king,
+                        label=action_label(king),
+                        equivalent_actions=ordered[1:],
                     )
                 )
             else:
