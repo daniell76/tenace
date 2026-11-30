@@ -99,3 +99,43 @@ def test_seat_api_exact_replay_is_100_percent_deterministic() -> None:
     d2 = r2.json()
     assert d2["bid"] == d1["bid"]
     assert d2["telemetry"]["strategist_calls"] == 0
+
+
+def test_seat_api_rotated_table_determinism() -> None:
+    app = create_app(
+        default_profile=ModelProfile(mode="mock"),
+        default_dds_worlds=2,
+        default_system="ccba",
+    )
+    client = TestClient(app)
+
+    # Original table: dealer=N, seat=S (rel_pos=2), vul=NS (our_vul=True, their_vul=False)
+    p_orig = {
+        "dealer": "N",
+        "seat": "S",
+        "vul": "NS",
+        "ctx": "1C--",
+        "hand": "K74.Q983.KJ84.52",
+        "ourSystem": "21GF-GIB",
+        "theirSystem": "21GF-GIB",
+        "details": "true",
+    }
+    r1 = client.get("/seat/bid", params=p_orig)
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["telemetry"]["strategist_calls"] == 1
+
+    # Rotated 90 deg: dealer=E, seat=W (rel_pos=2), vul=EW (our_vul=True, their_vul=False)
+    p_rot = {**p_orig, "dealer": "E", "seat": "W", "vul": "EW"}
+    r_rot = client.get("/seat/bid", params=p_rot)
+    assert r_rot.status_code == 200
+    d_rot = r_rot.json()
+    assert d_rot["bid"] == d1["bid"]
+    assert d_rot["telemetry"]["strategist_calls"] == 0
+
+    # Different side-relative vulnerability (same seat=S, vul=EW -> our_vul=False, their_vul=True)
+    # MUST NOT collide with p_orig!
+    p_diff_vul = {**p_orig, "vul": "EW"}
+    r_diff = client.get("/seat/bid", params=p_diff_vul)
+    assert r_diff.status_code == 200
+    assert r_diff.json()["telemetry"]["strategist_calls"] == 1

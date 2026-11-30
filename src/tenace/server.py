@@ -10,6 +10,7 @@ from pathlib import Path
 import random
 import threading
 from typing import Any, Literal
+import zlib
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -1862,13 +1863,26 @@ def create_app(
 
             effective_prof = override_profile if override_profile is not None else default_prof
             prof_key = _profile_cache_key(effective_prof)
+
+            # Seat-rotation-invariant keys: rotating all 4 seats + dealer + vul by
+            # 90/180/270 degrees preserves (rel_seat, our_vul, their_vul, calls,
+            # own_hand, dummy_hand, played_cards), ensuring 100% deterministic
+            # answers across rotated tables in teams matches.
+            rel_seat = (int(seat_enum) - int(dealer_enum)) % 4
+            is_ns = seat_enum in (Seat.NORTH, Seat.SOUTH)
+            our_vul = vul_ns if is_ns else vul_ew
+            their_vul = vul_ew if is_ns else vul_ns
+            sorted_own = tuple(sorted(own_tokens))
+            sorted_dummy = tuple(sorted(dummy_tokens)) if dummy_tokens is not None else None
+
             exact_req_key = (
                 expected_phase,
-                board_num,
+                rel_seat,
+                our_vul,
+                their_vul,
                 tuple(calls),
-                seat_enum.name,
-                tuple(own_tokens),
-                tuple(dummy_tokens) if dummy_tokens is not None else None,
+                sorted_own,
+                sorted_dummy,
                 tuple(played_tokens),
                 our_sys,
                 their_sys,
@@ -1882,23 +1896,25 @@ def create_app(
             if cached_resp is not None:
                 step_resp = cached_resp.model_copy(
                     update={
+                        "seat": seat_enum.name,
                         "telemetry": {
                             "strategist_calls": 0,
                             "evaluator_calls": 0,
                             "forced_moves": 0,
                             "cache_hit": 1,
-                        }
+                        },
                     }
                 )
             else:
                 seat_cache_key: tuple[Any, ...] | None = None
                 cached_prior_strategy: StrategyState | None = None
-                if expected_phase == "play" and dummy_tokens is not None:
+                if expected_phase == "play" and sorted_dummy is not None:
                     seat_cache_key = (
-                        board_num,
+                        rel_seat,
+                        our_vul,
+                        their_vul,
                         tuple(calls),
-                        seat_enum.name,
-                        tuple(own_tokens),
+                        sorted_own,
                         our_sys,
                         their_sys,
                         prof_key,
@@ -1907,6 +1923,11 @@ def create_app(
                         cached_prior_strategy = seat_strategy_cache.get(seat_cache_key)
                         if cached_prior_strategy is not None:
                             seat_strategy_cache.move_to_end(seat_cache_key)
+
+                det_seed_payload = repr(
+                    (rel_seat, our_vul, their_vul, tuple(calls), sorted_own)
+                ).encode("utf-8")
+                det_seed = zlib.crc32(det_seed_payload) & 0x7FFFFFFF
 
                 req_obj = StepRequest(
                     seat=seat_enum.name,  # type: ignore[arg-type]
@@ -1918,6 +1939,7 @@ def create_app(
                     profile=override_profile,
                     bidding_system=our_sys,
                     opponent_bidding_system=their_sys,
+                    seed=det_seed,
                     bot="tenace",
                 )
                 step_resp = step_endpoint(req_obj)
