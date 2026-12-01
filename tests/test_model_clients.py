@@ -249,8 +249,8 @@ def test_vertex_gemini_client_parses_structured_response():
     assert result.revision == 1
     assert captured["model"] == "gemini-4-neon"
     assert captured["contents"].startswith("North opened 1C, East passed.")
-    assert "Respond ONLY with a single valid JSON object matching this JSON Schema:" in captured["contents"]
-    assert captured["config"].system_instruction == "You are a Bridge strategist."
+    assert captured["config"].system_instruction.startswith("You are a Bridge strategist.")
+    assert "Respond ONLY with a single valid JSON object matching this JSON Schema:" in captured["config"].system_instruction
     assert captured["config"].temperature == pytest.approx(0.15)
     assert captured["config"].response_mime_type == "application/json"
     assert captured["config"].response_schema is None

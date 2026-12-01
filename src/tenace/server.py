@@ -1435,6 +1435,8 @@ def create_app(
     @app.get("/health")
     @app.get("/healthz")
     async def health() -> dict[str, Any]:
+        from tenace.models.clients import GLOBAL_USAGE_TRACKER
+
         active_profile, active_dds_worlds, _ = get_runtime_config()
         return {
             "status": "ok",
@@ -1444,6 +1446,7 @@ def create_app(
             "mode": active_profile.mode,
             "dds_worlds": active_dds_worlds,
             "profile": active_profile.model_dump(mode="json"),
+            "usage_since_start": GLOBAL_USAGE_TRACKER.snapshot(),
         }
 
     def _verify_admin_token(

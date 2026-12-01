@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 import json
+import logging
 import math
 import os
 import re
-from typing import Any, Protocol, TypeVar, cast, runtime_checkable
+import threading
+from typing import Any, Literal, Protocol, TypeVar, cast, runtime_checkable
 
 from google import genai
 from google.cloud import aiplatform
@@ -48,11 +50,119 @@ _AUCTION_SCORE_CRITERIA: tuple[str, ...] = (
 __all__ = [
     "DiffusionGemmaClient",
     "DiffusionSamplingConfig",
+    "GLOBAL_USAGE_TRACKER",
     "GeminiDecisionsClient",
+    "ModelUsageTracker",
     "StructuredModelClient",
     "VertexGeminiClient",
+    "estimate_gemini_call_usd",
     "extract_json_object",
 ]
+
+_COST_LOGGER = logging.getLogger("tenace.cost")
+
+# Standard USD per 1M tokens: (uncached_input, cached_input, output_and_thoughts)
+_MODEL_PRICING_PER_1M: dict[str, tuple[float, float, float]] = {
+    "gemini-4-neon": (3.00, 0.15, 15.00),
+    "gemini-4-hydrogen": (0.50, 0.05, 3.00),
+    "gemini-4-carbon": (4.00, 0.20, 20.00),
+}
+_DEFAULT_PRICING_PER_1M: tuple[float, float, float] = (3.00, 0.15, 15.00)
+
+
+def estimate_gemini_call_usd(
+    model: str,
+    prompt_tokens: int,
+    cached_tokens: int,
+    output_tokens: int,
+    thought_tokens: int = 0,
+) -> float:
+    """Estimate USD cost for a single Vertex Gemini call using cached vs uncached input rates."""
+    key = model.strip().lower()
+    in_rate, cached_rate, out_rate = _DEFAULT_PRICING_PER_1M
+    for prefix, rates in _MODEL_PRICING_PER_1M.items():
+        if key.startswith(prefix):
+            in_rate, cached_rate, out_rate = rates
+            break
+    safe_prompt = max(0, int(prompt_tokens))
+    safe_cached = min(safe_prompt, max(0, int(cached_tokens)))
+    uncached = safe_prompt - safe_cached
+    total_out = max(0, int(output_tokens)) + max(0, int(thought_tokens))
+    return (
+        (uncached * in_rate + safe_cached * cached_rate + total_out * out_rate)
+        / 1_000_000.0
+    )
+
+
+class ModelUsageTracker:
+    """Thread-safe cumulative token and estimated-USD tracker for live observability."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.l1_calls = 0
+        self.l1_prompt_tokens = 0
+        self.l1_cached_tokens = 0
+        self.l1_output_tokens = 0
+        self.l1_thought_tokens = 0
+        self.l2_calls = 0
+        self.estimated_usd = 0.0
+
+    def record_l1(
+        self,
+        *,
+        model: str,
+        prompt_tokens: int,
+        cached_tokens: int,
+        output_tokens: int,
+        thought_tokens: int = 0,
+    ) -> float:
+        usd = estimate_gemini_call_usd(
+            model, prompt_tokens, cached_tokens, output_tokens, thought_tokens
+        )
+        with self._lock:
+            self.l1_calls += 1
+            self.l1_prompt_tokens += max(0, int(prompt_tokens))
+            self.l1_cached_tokens += max(0, int(cached_tokens))
+            self.l1_output_tokens += max(0, int(output_tokens))
+            self.l1_thought_tokens += max(0, int(thought_tokens))
+            self.estimated_usd += usd
+            cum_usd = self.estimated_usd
+        _COST_LOGGER.info(
+            "TENACE_COST model=%s prompt_tok=%d cached_tok=%d out_tok=%d thought_tok=%d call_usd=%.6f cum_usd=%.6f",
+            model,
+            prompt_tokens,
+            cached_tokens,
+            output_tokens,
+            thought_tokens,
+            usd,
+            cum_usd,
+        )
+        return usd
+
+    def record_l2(self) -> None:
+        with self._lock:
+            self.l2_calls += 1
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            cache_hit_pct = (
+                round(100.0 * self.l1_cached_tokens / self.l1_prompt_tokens, 1)
+                if self.l1_prompt_tokens > 0
+                else 0.0
+            )
+            return {
+                "l1_calls": self.l1_calls,
+                "l1_prompt_tokens": self.l1_prompt_tokens,
+                "l1_cached_tokens": self.l1_cached_tokens,
+                "l1_cache_hit_pct": cache_hit_pct,
+                "l1_output_tokens": self.l1_output_tokens,
+                "l1_thought_tokens": self.l1_thought_tokens,
+                "l2_calls": self.l2_calls,
+                "estimated_usd": round(self.estimated_usd, 6),
+            }
+
+
+GLOBAL_USAGE_TRACKER = ModelUsageTracker()
 
 
 @runtime_checkable
@@ -139,6 +249,7 @@ class VertexGeminiClient:
         thinking_budget: int | None = None,
         max_parse_retries: int = 2,
         genai_client: Any | None = None,
+        usage_tracker: ModelUsageTracker | None = None,
     ) -> None:
         cleaned_project = _clean_optional_str(project, "project")
         cleaned_location = _clean_required_str(location, "location")
@@ -177,6 +288,9 @@ class VertexGeminiClient:
         self.thinking_level = thinking_level
         self.thinking_budget = thinking_budget
         self.max_parse_retries = max_parse_retries
+        self._usage_tracker = (
+            usage_tracker if usage_tracker is not None else GLOBAL_USAGE_TRACKER
+        )
         self._client = (
             genai_client
             if genai_client is not None
@@ -199,7 +313,13 @@ class VertexGeminiClient:
         elif self.thinking_budget is not None:
             thinking_cfg = genai_types.ThinkingConfig(thinking_budget=self.thinking_budget)
 
-        base_prompt = f"{user_prompt.strip()}\n\n{_format_schema_instruction(schema)}"
+        # Place the static JSON schema inside `system_instruction` rather than at the
+        # end of the dynamic `user_prompt` so the entire static prefix (~2.8k-3.2k tokens)
+        # stays 100% byte-identical across boards for Vertex AI implicit context caching.
+        full_system_instruction = (
+            f"{system_prompt.strip()}\n\n{_format_schema_instruction(schema)}"
+        )
+        base_prompt = user_prompt.strip()
         current_prompt = base_prompt
         last_error: Exception | None = None
         for attempt in range(self.max_parse_retries + 1):
@@ -207,13 +327,22 @@ class VertexGeminiClient:
                 model=self.model,
                 contents=current_prompt,
                 config=genai_types.GenerateContentConfig(
-                    system_instruction=system_prompt,
+                    system_instruction=full_system_instruction,
                     temperature=self.temperature,
                     seed=self.seed,
                     thinking_config=thinking_cfg,
                     response_mime_type="application/json",
                 ),
             )
+            usage = getattr(resp, "usage_metadata", None)
+            if usage is not None:
+                self._usage_tracker.record_l1(
+                    model=self.model,
+                    prompt_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
+                    cached_tokens=int(getattr(usage, "cached_content_token_count", 0) or 0),
+                    output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0),
+                    thought_tokens=int(getattr(usage, "thoughts_token_count", 0) or 0),
+                )
             text = getattr(resp, "text", None)
             try:
                 if not isinstance(text, str) or not text.strip():
@@ -621,6 +750,7 @@ class GeminiDecisionsClient:
         else:
             rationale = f"Decisions API ({self.model}): {top_part}."
 
+        GLOBAL_USAGE_TRACKER.record_l2()
         return TacticalDecision(
             assumption_violated=violated,
             violation_reason=violation_reason,

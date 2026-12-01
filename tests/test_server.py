@@ -214,7 +214,9 @@ def test_healthz_reports_default_profile_and_env_configuration(
     resp = client.get("/healthz")
     assert resp.status_code == 200
     body = resp.json()
-    assert body == {
+    assert "usage_since_start" in body
+    body_without_usage = {k: v for k, v in body.items() if k != "usage_since_start"}
+    assert body_without_usage == {
         "status": "ok",
         "service": "tenace",
         "version": "0.1.0",
