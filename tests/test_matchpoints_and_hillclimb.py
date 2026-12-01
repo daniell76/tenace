@@ -49,27 +49,33 @@ def test_format_vulnerability_renders_mp_vs_imp_scoring() -> None:
     assert "Us: VULNERABLE" in mp_line
 
 
-def test_mp_pairwise_ev_prefers_60pct_overtrick_while_imp_prefers_safety_play() -> None:
-    # 10 worlds: Card A makes +1 (+650) in 6 worlds and goes down 1 (-100) in 4 worlds.
+def test_mp_pairwise_ev_prefers_80pct_overtrick_while_imp_prefers_safety_play() -> None:
+    # 10 worlds: Card A makes +1 (+650) in 8 worlds and goes down 1 (-100) in 2 worlds.
     # Card B makes exactly (+620) in all 10 worlds.
-    # Raw IMP EV: A = +350, B = +620 -> IMP prefers B (safety play).
-    # Pairwise MP: A beats B in 6/10 worlds (60% MP -> 240.0), B beats A in 4/10 (40% MP -> 160.0) -> MP prefers A!
+    # Raw IMP EV: A = +500, B = +620 -> IMP (max_make_prob_drop=0.15) picks B (safety play).
+    # Pairwise MP: A beats B in 8/10 worlds (80% MP -> 320.0), B beats A in 2/10 (80.0).
+    # Since make_prob drop is 0.20 <= mp_max_make_prob_drop (0.25), MP picks A!
     payoffs_by_action = {
-        0: [650.0] * 6 + [-100.0] * 4,
+        0: [650.0] * 8 + [-100.0] * 2,
         1: [620.0] * 10,
     }
     mp_evs = compute_mp_pairwise_evs(payoffs_by_action)
     assert mp_evs[0] > mp_evs[1]
-    assert abs(mp_evs[0] - 240.0) < 1e-6
-    assert abs(mp_evs[1] - 160.0) < 1e-6
+    assert abs(mp_evs[0] - 320.0) < 1e-6
+    assert abs(mp_evs[1] - 80.0) < 1e-6
 
-    evaluator = RuleDDSEvaluator(num_worlds=10, max_make_prob_drop=0.15, max_ev_drop=80.0)
-    cand_a_mp = CandidateOption(action=0, label="S:Q", baseline_ev=mp_evs[0], make_prob=0.60)
+    evaluator = RuleDDSEvaluator(
+        num_worlds=10,
+        max_make_prob_drop=0.15,
+        mp_max_make_prob_drop=0.25,
+        max_ev_drop=80.0,
+    )
+    cand_a_mp = CandidateOption(action=0, label="S:Q", baseline_ev=mp_evs[0], make_prob=0.80)
     cand_b_mp = CandidateOption(action=1, label="S:A", baseline_ev=mp_evs[1], make_prob=1.00)
     decision = TacticalDecision(option_scores={"S:Q": 0.5, "S:A": 0.5}, rationale="neutral")
 
-    # In IMP mode, make_prob gate + raw EV picks safety play (action 1).
-    cand_a_imp = CandidateOption(action=0, label="S:Q", baseline_ev=350.0, make_prob=0.60)
+    # In IMP mode, make_prob gate (0.15) + raw EV picks safety play (action 1).
+    cand_a_imp = CandidateOption(action=0, label="S:Q", baseline_ev=500.0, make_prob=0.80)
     cand_b_imp = CandidateOption(action=1, label="S:A", baseline_ev=620.0, make_prob=1.00)
     assert (
         evaluator.select_guarded_action(
@@ -78,12 +84,36 @@ def test_mp_pairwise_ev_prefers_60pct_overtrick_while_imp_prefers_safety_play() 
         == 1
     )
 
-    # In MP mode, pairwise MP EV picks the 60% overtrick line (action 0) without IMP make_prob cliff pruning.
+    # In MP mode, pairwise MP EV picks the 80% overtrick line (action 0) within 0.25 safety floor.
     assert (
         evaluator.select_guarded_action(
             [cand_a_mp, cand_b_mp], decision, phase="play", scoring_mode="MP"
         )
         == 0
+    )
+
+
+def test_mp_mode_blocks_cold_game_risk_below_safety_floor() -> None:
+    # Card A risks a cold contract (make_prob=0.60 vs 1.00 -> drop 0.40 > 0.25 MP safety floor).
+    evaluator = RuleDDSEvaluator(
+        num_worlds=10,
+        max_make_prob_drop=0.15,
+        mp_max_make_prob_drop=0.25,
+        max_ev_drop=80.0,
+    )
+    cand_risky = CandidateOption(action=0, label="H:6", baseline_ev=240.0, make_prob=0.60)
+    cand_cold = CandidateOption(action=1, label="D:A", baseline_ev=160.0, make_prob=1.00)
+    decision = TacticalDecision(option_scores={"H:6": 0.9, "D:A": 0.5}, rationale="overtrick")
+
+    assert (
+        evaluator.select_guarded_action(
+            [cand_risky, cand_cold], decision, phase="play", scoring_mode="MP"
+        )
+        == 1
+    )
+    assert (
+        evaluator.unique_viable_play_action([cand_risky, cand_cold], scoring_mode="MP")
+        == 1
     )
 
 
@@ -166,3 +196,4 @@ def test_21gf_gib_skill_includes_hillclimb_v063_calibration_notes() -> None:
     assert "4-4" in combined and "4H" in combined
     assert "missing 2 keycards" in combined.lower() or "trump queen" in combined.lower()
     assert "stopper" in combined.lower() and "2NT" in combined
+    assert "captaincy" in combined.lower() and "4NT" in combined

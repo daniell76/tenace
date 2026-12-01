@@ -1065,6 +1065,7 @@ class RuleDDSEvaluator:
         num_worlds: int = 16,
         max_rejection_factor: int = 8,
         max_make_prob_drop: float = 0.20,
+        mp_max_make_prob_drop: float = 0.25,
         max_ev_drop: float | None = 45.0,
         rng_seed: int | None = None,
     ) -> None:
@@ -1080,6 +1081,12 @@ class RuleDDSEvaluator:
             raise ValueError(
                 f"max_make_prob_drop must be in [0.0, 1.0], got {max_make_prob_drop}"
             )
+        if isinstance(mp_max_make_prob_drop, bool) or not (
+            0.0 <= mp_max_make_prob_drop <= 1.0
+        ):
+            raise ValueError(
+                f"mp_max_make_prob_drop must be in [0.0, 1.0], got {mp_max_make_prob_drop}"
+            )
         if max_ev_drop is not None and (
             isinstance(max_ev_drop, bool)
             or not isinstance(max_ev_drop, (int, float))
@@ -1091,6 +1098,7 @@ class RuleDDSEvaluator:
         self.num_worlds = num_worlds
         self.max_rejection_factor = max_rejection_factor
         self.max_make_prob_drop = max_make_prob_drop
+        self.mp_max_make_prob_drop = mp_max_make_prob_drop
         self.max_ev_drop = float(max_ev_drop) if max_ev_drop is not None else None
         self._rng = random.Random(rng_seed)
 
@@ -1430,9 +1438,14 @@ class RuleDDSEvaluator:
             for c in candidates
             if c.make_prob is not None and math.isfinite(c.make_prob)
         ]
-        if probs and scoring_mode != "MP":
+        if probs:
             best_prob = max(probs)
-            threshold = best_prob - self.max_make_prob_drop
+            allowed_drop = (
+                self.mp_max_make_prob_drop
+                if scoring_mode == "MP"
+                else self.max_make_prob_drop
+            )
+            threshold = best_prob - allowed_drop
             viable = [
                 c
                 for c in candidates
@@ -1511,9 +1524,14 @@ class RuleDDSEvaluator:
             for c in candidates
             if c.make_prob is not None and math.isfinite(c.make_prob)
         ]
-        if probs and scoring_mode != "MP":
+        if probs:
             best_prob = max(probs)
-            threshold = best_prob - self.max_make_prob_drop
+            allowed_drop = (
+                self.mp_max_make_prob_drop
+                if scoring_mode == "MP"
+                else self.max_make_prob_drop
+            )
+            threshold = best_prob - allowed_drop
             viable = [
                 c
                 for c in candidates
