@@ -51,10 +51,18 @@ SEAT_API_READS_SYSTEMS: tuple[str, ...] = (
     "CCBA",
     "21GF",
     "21GF-GIB",
+    "GIB-BBO",
+    "Brill",
     "SAYC",
     "PRECISION",
     "ACOL",
     "POLISH_CLUB",
+    "WBridge5-21GF",
+    "WBridge5-SAYC",
+    "BEN-21GF",
+    "BEN-SAYC",
+    "QPlus-21GF",
+    "Lia-21GF",
     "BEN:WBRIDGE5-SAYC",
     "BEN:QPLUS-21GF",
     "BEN:LIA-21GF",
@@ -70,6 +78,7 @@ SEAT_API_CARDINGS: tuple[str, ...] = (
     "CCBA",
     "21GF",
     "21GF-GIB",
+    "GIB-BBO",
     "SAYC",
 )
 
@@ -80,13 +89,29 @@ _SYSTEM_ALIASES: dict[str, str] = {
     "2/1GF": "21gf",
     "21GF-GIB": "21gf_gib",
     "GIB-BBO": "21gf_gib",
+    "GIB": "21gf_gib",
+    "BRILL": "21gf_gib",
+    "BRILL:OWN": "21gf_gib",
     "SAYC": "sayc",
     "PRECISION": "precision",
     "MECKWELL": "precision",
     "ACOL": "acol",
     "POLISH_CLUB": "polish_club",
+    "POLISHCLUB": "polish_club",
     "POLISH": "polish_club",
     "WJ": "polish_club",
+    "WBRIDGE5-21GF": "21gf",
+    "WBRIDGE5-SAYC": "sayc",
+    "WBRIDGE5:OWN": "sayc",
+    "BEN-21GF": "21gf",
+    "BEN-SAYC": "sayc",
+    "BEN-GIB": "21gf_gib",
+    "QPLUS-21GF": "21gf",
+    "LIA-21GF": "21gf",
+    "BLUECHIP-SAYC": "sayc",
+    "SHARK-SAYC": "sayc",
+    "ROBO-SAYC": "sayc",
+    "MBRIDGE": "sayc",
     "BEN:WBRIDGE5-SAYC": "sayc",
     "BEN:BLUECHIP-SAYC": "sayc",
     "BEN:SHARK-SAYC": "sayc",
@@ -273,12 +298,31 @@ def map_our_seat_system_name(name: str | None, *, default: str | None = "ccba") 
 
 
 def map_seat_system_name(name: str | None, *, default: str | None = None) -> str | None:
+    """Map Seat Robot API `theirSystem` card name to a Tenace skill slug.
+
+    Supports both legacy BEN/Brill labels (`21GF-GIB`, `BEN:WBRIDGE5-SAYC`) and
+    Brill's convention-card naming scheme (`GIB-BBO`, `Brill`, `WBridge5-21GF`,
+    `BEN-21GF`, etc.), falling back gracefully to `default` for unrecognized
+    future opponent card names so live tournament boards never forfeit with 400.
+    """
     if name is None or not name.strip():
         return default
     key = name.strip().upper()
     if key in _SYSTEM_ALIASES:
         return _SYSTEM_ALIASES[key]
-    raise SeatApiBadRequest(f"Unknown system '{name}'")
+    if "GIB" in key or "BRILL" in key:
+        return "21gf_gib"
+    if "21GF" in key or "2/1" in key:
+        return "21gf"
+    if "SAYC" in key:
+        return "sayc"
+    if "PREC" in key or "MECKWELL" in key:
+        return "precision"
+    if "ACOL" in key:
+        return "acol"
+    if "POLISH" in key or "WJ" in key:
+        return "polish_club"
+    return default
 
 
 def tenace_call_to_seat_bid(label: str) -> str:

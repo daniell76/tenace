@@ -203,3 +203,21 @@ def test_seat_api_bid_lead_and_play_endpoints() -> None:
     )
     assert r_bad.status_code == 400
     assert "error" in r_bad.json()
+
+
+def test_seat_api_brill_card_name_aliases_and_graceful_opponent_fallback() -> None:
+    from tenace.seat_api import map_our_seat_system_name, map_seat_system_name
+
+    assert map_our_seat_system_name("GIB-BBO") == "21gf_gib"
+    assert map_seat_system_name("GIB-BBO") == "21gf_gib"
+    assert map_seat_system_name("Brill") == "21gf_gib"
+    assert map_seat_system_name("BRILL:OWN") == "21gf_gib"
+    assert map_seat_system_name("WBridge5-21GF") == "21gf"
+    assert map_seat_system_name("BEN-21GF") == "21gf"
+    assert map_seat_system_name("WBridge5-SAYC") == "sayc"
+    assert map_seat_system_name("WBRIDGE5:OWN") == "sayc"
+    assert map_seat_system_name("Jack-Acol") == "acol"
+    assert map_seat_system_name("Shark-Precision") == "precision"
+    assert map_seat_system_name("PolishClub") == "polish_club"
+    # Future unknown opponent card name falls back gracefully instead of 400 forfeit
+    assert map_seat_system_name("Meadowlark", default=None) is None
