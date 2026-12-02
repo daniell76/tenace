@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import re
+import sys
 import threading
 from typing import Any, Literal, Protocol, TypeVar, cast, runtime_checkable
 
@@ -60,6 +61,13 @@ __all__ = [
 ]
 
 _COST_LOGGER = logging.getLogger("tenace.cost")
+_COST_LOGGER.setLevel(logging.INFO)
+if not _COST_LOGGER.handlers:
+    _cost_handler = logging.StreamHandler(sys.stdout)
+    _cost_handler.setLevel(logging.INFO)
+    _cost_handler.setFormatter(logging.Formatter("%(message)s"))
+    _COST_LOGGER.addHandler(_cost_handler)
+    _COST_LOGGER.propagate = False
 
 # Standard USD per 1M tokens: (uncached_input, cached_input, output_and_thoughts)
 _MODEL_PRICING_PER_1M: dict[str, tuple[float, float, float]] = {

@@ -99,3 +99,11 @@ def test_health_endpoint_exposes_usage_since_start() -> None:
         "estimated_usd",
     }
     assert GLOBAL_USAGE_TRACKER is not None
+
+
+def test_cost_logger_emits_info_lines_even_under_default_uvicorn_warning_root() -> None:
+    import logging
+
+    cost_logger = logging.getLogger("tenace.cost")
+    assert cost_logger.isEnabledFor(logging.INFO)
+    assert any(isinstance(h, logging.StreamHandler) for h in cost_logger.handlers)
