@@ -381,7 +381,21 @@ class DiffusionSamplingConfig(BaseModel):
     entropy_bound: float = Field(default=0.1, ge=0.0, le=1.0)
 
 
+_STRATEGY_STATE_COMPACT_TEMPLATE = (
+    "Respond ONLY with a single valid JSON object matching this JSON Schema:\n"
+    '{"phase":"auction"|"play","plan_summary":"<1 terse sentence <=20 words starting with exact call/card>",'
+    '"target_or_threat":"<2-4 words>","assumptions":[{"claim":"<=8 words","confidence":0.8}],'
+    '"seat_constraints":{"NORTH":{"seat":"NORTH","min_hcp":12,"max_hcp":15,'
+    '"min_suit_lengths":{"SPADES":5},"max_suit_lengths":{},"likely_cards":[]}},"revision":1}\n'
+    "Brevity rules: keep `plan_summary` <=20 words, include <=2 assumptions, and in "
+    "`seat_constraints` include ONLY hidden seats with meaningful bounds (omit own/dummy "
+    "seats and omit unconstrained default fields)."
+)
+
+
 def _format_schema_instruction(schema: type[BaseModel]) -> str:
+    if schema.__name__ == "StrategyState":
+        return _STRATEGY_STATE_COMPACT_TEMPLATE
     schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
     return (
         "Respond ONLY with a single valid JSON object matching this JSON Schema:\n"

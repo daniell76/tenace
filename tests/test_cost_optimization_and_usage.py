@@ -107,3 +107,20 @@ def test_cost_logger_emits_info_lines_even_under_default_uvicorn_warning_root() 
     cost_logger = logging.getLogger("tenace.cost")
     assert cost_logger.isEnabledFor(logging.INFO)
     assert any(isinstance(h, logging.StreamHandler) for h in cost_logger.handlers)
+
+
+def test_compact_strategy_state_json_template_and_deduped_21gf_gib_skill() -> None:
+    from tenace.models.clients import _format_schema_instruction
+    from tenace.skills import load_bidding_skill
+
+    tmpl = _format_schema_instruction(StrategyState)
+    assert "Respond ONLY with a single valid JSON object matching this JSON Schema:" in tmpl
+    assert len(tmpl) < 700
+    assert "20 words" in tmpl
+
+    card = load_bidding_skill("21gf_gib").to_convention_card()
+    assert len(card.summary_rules) + len(card.detailed_rules) < 5500
+    combined = f"{card.summary_rules}\n{card.detailed_rules}\n{card.calibration_notes}"
+    assert "2M–2NT–3NT" in combined or "2H–2NT–3NT" in combined
+    assert "3-3-5-2" in combined
+    assert "weak 2" in combined.lower() and "takeout" in combined.lower()
