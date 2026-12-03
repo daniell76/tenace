@@ -43,6 +43,7 @@ def collapse_equivalent_actions(
     *,
     preserve_signals: bool = False,
     preserve_ak_lead: bool = False,
+    third_hand_lowest_honor: bool = False,
 ) -> list[CandidateOption]:
     if played_cards is not None and any(c < 0 or c >= NUM_CARDS for c in played_cards):
         raise ValueError("played_cards entries must be valid card IDs in [0, 51]")
@@ -138,7 +139,15 @@ def collapse_equivalent_actions(
                     )
                 )
             else:
-                rep = ordered[0]
+                # Standard expert defense: when following suit (not leading), play the
+                # LOWEST of touching honors (e.g. T from QJT, Q from KQ) to conceal
+                # higher honors from declarer while signaling truthfully to partner.
+                use_lowest = (
+                    third_hand_lowest_honor
+                    and len(ordered) >= 2
+                    and card_rank(ordered[0]) >= 9
+                )
+                rep = ordered[-1] if use_lowest else ordered[0]
                 options.append(
                     CandidateOption(
                         action=rep,

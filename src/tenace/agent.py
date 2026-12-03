@@ -332,11 +332,18 @@ class TenaceAgent:
             and self.seat.partnership != facts.declarer.partnership
             and len(facts.played_cards) == 0
         )
+        is_defending_follow_spot = (
+            facts.phase == "play"
+            and facts.declarer is not None
+            and self.seat.partnership != facts.declarer.partnership
+            and (len(facts.played_cards) % 4) != 0
+        )
         candidates = collapse_equivalent_actions(
             state.legal_actions(),
             played_cards=set(facts.played_cards),
             preserve_signals=is_defending_signal_spot,
             preserve_ak_lead=is_opening_lead_spot,
+            third_hand_lowest_honor=is_defending_follow_spot,
         )
         if not candidates:
             raise ValueError("No legal actions available on non-terminal state")

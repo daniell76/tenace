@@ -197,3 +197,25 @@ def test_21gf_gib_skill_includes_hillclimb_v063_calibration_notes() -> None:
     assert "missing 2 keycards" in combined.lower() or "trump queen" in combined.lower()
     assert "stopper" in combined.lower() and "2NT" in combined
     assert "captaincy" in combined.lower() and "4NT" in combined
+    assert "reverse" in combined.lower() and "singleton" in combined.lower()
+    assert "favorable" in combined.lower()
+
+
+def test_third_hand_lowest_touching_honor_hides_higher_honors_on_defense() -> None:
+    from tenace.domain.types import Suit, card_id
+    from tenace.layer3_rules.tracker import collapse_equivalent_actions
+
+    # Holding H:Q (rank 10), H:J (rank 9), H:T (rank 8), H:4 (rank 2)
+    legal = [
+        card_id(Suit.HEARTS, 10),
+        card_id(Suit.HEARTS, 9),
+        card_id(Suit.HEARTS, 8),
+        card_id(Suit.HEARTS, 2),
+    ]
+    # Leading (third_hand_lowest_honor=False): top of touching honors -> H:Q
+    lead_opts = collapse_equivalent_actions(legal, third_hand_lowest_honor=False)
+    assert [o.label for o in lead_opts] == ["H:4", "H:Q"]
+
+    # Following on defense (third_hand_lowest_honor=True): lowest of touching honors -> H:T
+    follow_opts = collapse_equivalent_actions(legal, third_hand_lowest_honor=True)
+    assert [o.label for o in follow_opts] == ["H:4", "H:T"]
