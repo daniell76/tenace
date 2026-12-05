@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="felt" cx="50%" cy="38%" r="68%">
+      <stop offset="0%" stop-color="#176144"/>
+      <stop offset="100%" stop-color="#09291c"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7dc92"/>
+      <stop offset="50%" stop-color="#d8a648"/>
+      <stop offset="100%" stop-color="#b47e25"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fffdf8"/>
+      <stop offset="100%" stop-color="#efe8da"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#felt)"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="url(#gold)" stroke-width="8" opacity="0.65"/>
+  <!-- Stylized Bridge Card Pair -->
+  <g transform="rotate(-8 240 264)">
+    <rect x="114" y="108" width="212" height="296" rx="24" fill="#e6decb" opacity="0.9"/>
+  </g>
+  <g transform="rotate(4 268 258)">
+    <rect x="158" y="96" width="224" height="312" rx="26" fill="url(#card)" stroke="#d2c7b1" stroke-width="4"/>
+    <!-- Bold Gold-Trimmed Spade -->
+    <path d="M270 166 C270 166 202 228 202 272 C202 301 224 319 247 319 C260 319 266 312 270 305 C274 312 280 319 293 319 C316 319 338 301 338 272 C338 228 270 166 270 166 Z" fill="#171b26"/>
+    <path d="M261 298 L244 352 L296 352 L279 298 Z" fill="#171b26"/>
+    <!-- Top-left A index -->
+    <text x="184" y="148" font-family="Georgia, 'Times New Roman', serif" font-size="44" font-weight="700" fill="#171b26">A</text>
+    <!-- Gold diamond accent -->
+    <path d="M342 132 L354 148 L342 164 L330 148 Z" fill="url(#gold)"/>
+  </g>
+</svg>

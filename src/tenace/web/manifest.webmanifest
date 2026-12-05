@@ -1,0 +1,31 @@
+{
+  "name": "Tenace Bridge",
+  "short_name": "Tenace",
+  "description": "Play Solo IMP & Matchpoints Contract Bridge against Tenace AI.",
+  "start_url": "/mobile",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#09291c",
+  "theme_color": "#0b3123",
+  "icons": [
+    {
+      "src": "/static/icons/tenace-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/tenace-icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icons/tenace-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

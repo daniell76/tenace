@@ -373,6 +373,8 @@ def test_code_and_docs_contain_no_outdated_gemini_2_5_or_gemini_3_0_models() -> 
             continue
         if path.name == "test_iac_and_container.py":
             continue
+        if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".ico", ".woff", ".woff2"}:
+            continue
         text = path.read_text(encoding="utf-8")
         match = outdated_model_re.search(text)
         assert match is None, (

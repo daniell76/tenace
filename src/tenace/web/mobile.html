@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Tenace" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0b3123" />
+  <title>Tenace Bridge</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/static/icons/tenace-icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/tenace-icon-180.png" />
+  <link rel="stylesheet" href="/static/mobile.css?v=0.7.0" />
+</head>
+<body class="four-color">
+  <!-- ============================================================
+       1. INVITE PASSCODE GATE (shown only when TENACE_WEB_INVITE_CODE set)
+       ============================================================ -->
+  <section id="gate-screen" class="overlay-screen hidden" aria-label="Invite Passcode">
+    <div class="sheet-card gate-card">
+      <div class="brand-emblem">
+        <img src="/static/icons/tenace-icon.svg" alt="Tenace" class="emblem-icon" />
+        <div>
+          <h1 class="brand-title">Tenace Bridge</h1>
+          <p class="brand-sub">Private Friends Table</p>
+        </div>
+      </div>
+      <p class="gate-copy">Enter your table passcode to unlock Solo Matches against Tenace AI.</p>
+      <form id="gate-form" class="gate-form" autocomplete="off">
+        <input
+          id="gate-code-input"
+          type="password"
+          inputmode="text"
+          autocomplete="current-password"
+          placeholder="Table passcode"
+          required
+        />
+        <p id="gate-error" class="form-error hidden" role="alert"></p>
+        <button id="gate-submit-btn" type="submit" class="btn-primary btn-full">Unlock Table</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       2. MATCH LOBBY / SETUP SCREEN
+       ============================================================ -->
+  <section id="lobby-screen" class="overlay-screen hidden" aria-label="New Match Setup">
+    <div class="lobby-scroll">
+      <div class="sheet-card lobby-card">
+        <div class="brand-emblem">
+          <img src="/static/icons/tenace-icon.svg" alt="Tenace" class="emblem-icon" />
+          <div>
+            <h1 class="brand-title">Tenace Bridge</h1>
+            <p class="brand-sub">Solo Duplicate · 3× Tenace Bots</p>
+          </div>
+        </div>
+
+        <!-- Resume active match CTA if one is saved in localStorage -->
+        <div id="resume-box" class="resume-box hidden">
+          <div class="resume-meta">
+            <span class="resume-label">Match in Progress</span>
+            <strong id="resume-desc">Board 3 / 8 · IMP · #428190</strong>
+          </div>
+          <button id="resume-match-btn" type="button" class="btn-gold btn-full">Resume Match</button>
+        </div>
+
+        <div class="lobby-section">
+          <label class="field-label">Boards</label>
+          <div id="boards-picker" class="seg-group" role="radiogroup" aria-label="Number of boards">
+            <button type="button" class="seg-btn is-active" data-boards="8">8 Boards</button>
+            <button type="button" class="seg-btn" data-boards="12">12 Boards</button>
+            <button type="button" class="seg-btn" data-boards="16">16 Boards</button>
+          </div>
+        </div>
+
+        <div class="lobby-section">
+          <label class="field-label">Scoring</label>
+          <div id="scoring-picker" class="seg-group" role="radiogroup" aria-label="Scoring mode">
+            <button type="button" class="seg-btn is-active" data-scoring="IMP">
+              <span class="seg-main">IMP</span>
+              <span class="seg-hint">Teams / Par IMP</span>
+            </button>
+            <button type="button" class="seg-btn" data-scoring="MP">
+              <span class="seg-main">MP</span>
+              <span class="seg-hint">Matchpoints</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="lobby-section">
+          <div class="field-header">
+            <label for="system-select" class="field-label">Bidding System</label>
+            <span class="field-badge">CCBA Active</span>
+          </div>
+          <select id="system-select" class="select-input" aria-label="Bidding system">
+            <!-- Populated cleanly from SYSTEM_OPTIONS in mobile.js -->
+          </select>
+          <p class="field-note">All 4 seats play CCBA today; additional bidding systems will unlock here once tuned.</p>
+        </div>
+
+        <div class="lobby-section">
+          <div class="field-header">
+            <label for="seed-input" class="field-label">Match Code (Deal Seed)</label>
+            <button id="random-seed-btn" type="button" class="link-btn">New Code</button>
+          </div>
+          <div class="seed-row">
+            <span class="seed-hash">#</span>
+            <input
+              id="seed-input"
+              type="text"
+              inputmode="numeric"
+              pattern="[0-9]*"
+              maxlength="7"
+              placeholder="482910"
+              aria-label="Match code"
+            />
+            <button id="copy-seed-lobby-btn" type="button" class="btn-subtle">Copy</button>
+          </div>
+          <p class="field-note">Share this code with friends to play the exact same boards and compare scores.</p>
+        </div>
+
+        <button id="start-match-btn" type="button" class="btn-primary btn-full btn-lg">Start Match</button>
+
+        <div id="install-hint" class="install-hint hidden">
+          <strong>Add to iPhone Home Screen:</strong> tap Safari's <em>Share</em> icon, then <em>Add to Home Screen</em> for full-screen play.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       3. LIVE BRIDGE TABLE (100dvh zero-scroll Xinrui portrait layout)
+       ============================================================ -->
+  <main id="table-screen" class="table-screen hidden" aria-label="Bridge Table">
+    <!-- Top Compact HUD -->
+    <header class="top-hud">
+      <div class="hud-left">
+        <button id="hud-board-btn" type="button" class="hud-pill hud-board" title="Scorecard">
+          <span id="hud-board-text">B1/8</span>
+        </button>
+        <div id="hud-vul-badge" class="vul-badge" aria-label="Vulnerability">
+          <span class="vul-ns">NS</span>
+          <span class="vul-ew">EW</span>
+        </div>
+        <span id="hud-scoring-pill" class="hud-tag">IMP</span>
+      </div>
+
+      <div class="hud-center">
+        <span id="hud-contract-text" class="hud-contract">Dlr N · CCBA</span>
+        <span id="hud-tricks-text" class="hud-tricks hidden">NS 0 · EW 0</span>
+      </div>
+
+      <div class="hud-right">
+        <button id="btn-auction-sheet" type="button" class="hud-icon-btn" aria-label="Auction history" title="Auction">Bid</button>
+        <button id="btn-last-trick" type="button" class="hud-icon-btn" aria-label="Last trick" title="Last Trick">↺</button>
+        <button id="btn-scorecard" type="button" class="hud-icon-btn" aria-label="Match scorecard" title="Scorecard">☰</button>
+        <button id="btn-menu" type="button" class="hud-icon-btn" aria-label="Settings and Menu" title="Menu">⚙</button>
+      </div>
+    </header>
+
+    <!-- North / Top Dummy Zone -->
+    <section id="north-zone" class="north-zone">
+      <!-- Compact North Pill (default during auction / when N is not interactive dummy) -->
+      <div id="north-pill-bar" class="seat-pill seat-north">
+        <span class="seat-compass">N</span>
+        <span id="north-role-label" class="seat-role">Partner</span>
+        <span id="north-card-count" class="seat-count">13</span>
+        <span id="north-status-chip" class="seat-bid-chip hidden"></span>
+      </div>
+
+      <!-- Readable 4-Suit Dummy Strip (used when West or East is Dummy on portrait phones) -->
+      <div id="side-dummy-strip" class="side-dummy-strip hidden" aria-label="Dummy hand">
+        <div class="side-dummy-header">
+          <span id="side-dummy-title">Dummy</span>
+          <span id="side-dummy-hcp" class="hcp-pill"></span>
+        </div>
+        <div id="side-dummy-suits" class="side-dummy-suits"></div>
+      </div>
+
+      <!-- Interactive Jumbo Dummy Card Rack (used when North is Dummy, especially when South declares!) -->
+      <div id="north-dummy-rack" class="dummy-rack hidden" aria-label="North dummy cards">
+        <div class="dummy-rack-header">
+          <span id="dummy-rack-title">N · Dummy</span>
+          <span id="dummy-rack-hcp" class="hcp-pill"></span>
+          <span id="dummy-turn-tag" class="turn-tag hidden">Play from Dummy</span>
+        </div>
+        <div id="north-dummy-cards" class="card-fan card-fan-dummy"></div>
+      </div>
+    </section>
+
+    <!-- Center Felt Arena: West Pill | Live Auction OR 4-Compass Trick Square | East Pill -->
+    <section id="center-arena" class="center-arena">
+      <!-- West Seat Pill -->
+      <div id="west-seat-box" class="side-seat side-west">
+        <div class="seat-pill seat-vertical">
+          <span class="seat-compass">W</span>
+          <span id="west-card-count" class="seat-count">13</span>
+        </div>
+        <div id="west-bid-bubble" class="bid-bubble hidden"></div>
+      </div>
+
+      <!-- Center Stage -->
+      <div id="center-stage" class="center-stage">
+        <!-- Auction View (Live 4-column Auction Table) -->
+        <div id="auction-stage" class="auction-stage">
+          <div class="auction-grid-head">
+            <span>W</span><span>N</span><span>E</span><span>S</span>
+          </div>
+          <div id="auction-grid-body" class="auction-grid-body"></div>
+          <div id="auction-status-line" class="stage-status">Dealing board…</div>
+        </div>
+
+        <!-- Play View (4-Compass Trick Table) -->
+        <div id="play-stage" class="play-stage hidden">
+          <div id="trick-felt" class="trick-compass">
+            <div id="trick-slot-NORTH" class="trick-slot slot-n"></div>
+            <div id="trick-slot-WEST" class="trick-slot slot-w"></div>
+            <div class="trick-center-emblem">
+              <span id="trick-trump-glyph" class="trump-glyph"></span>
+              <span id="trick-number-label" class="trick-num">T1</span>
+            </div>
+            <div id="trick-slot-EAST" class="trick-slot slot-e"></div>
+            <div id="trick-slot-SOUTH" class="trick-slot slot-s"></div>
+          </div>
+          <div id="play-status-line" class="stage-status"></div>
+        </div>
+      </div>
+
+      <!-- East Seat Pill -->
+      <div id="east-seat-box" class="side-seat side-east">
+        <div class="seat-pill seat-vertical">
+          <span class="seat-compass">E</span>
+          <span id="east-card-count" class="seat-count">13</span>
+        </div>
+        <div id="east-bid-bubble" class="bid-bubble hidden"></div>
+      </div>
+    </section>
+
+    <!-- Floating Xinrui 2-Tap Confirmation Chip (appears above Bidding Pad or Card Fan) -->
+    <div id="confirm-bar" class="confirm-bar hidden" role="status" aria-live="polite">
+      <button id="confirm-action-btn" type="button" class="confirm-chip"></button>
+      <button id="cancel-select-btn" type="button" class="confirm-cancel" aria-label="Cancel selection">✕</button>
+    </div>
+
+    <!-- Slide-Up Xinrui Bidding Pad (shown during Auction on South's turn) -->
+    <section id="bidding-pad" class="bidding-pad hidden" aria-label="Bidding box">
+      <div class="bidding-levels" id="bidding-levels-grid">
+        <!-- 7x5 level/denom bid chips rendered by mobile.js -->
+      </div>
+      <div class="bidding-specials">
+        <button type="button" class="bid-chip bid-pass" data-call="Pass">Pass</button>
+        <button type="button" class="bid-chip bid-dbl" data-call="Dbl">X</button>
+        <button type="button" class="bid-chip bid-rdbl" data-call="RDbl">XX</button>
+      </div>
+    </section>
+
+    <!-- South Zone (Always-visible Big Xinrui Card Fan) -->
+    <section id="south-zone" class="south-zone">
+      <div class="south-bar">
+        <div class="south-meta">
+          <span id="south-compass-badge" class="seat-compass">S</span>
+          <span id="south-role-label" class="seat-role">You</span>
+          <span id="south-hcp-pill" class="hcp-pill">0 HCP</span>
+        </div>
+        <div id="south-turn-indicator" class="south-turn-indicator"></div>
+      </div>
+      <div id="south-hand-fan" class="card-fan card-fan-south" aria-label="Your hand"></div>
+    </section>
+  </main>
+
+  <!-- ============================================================
+       4. BOTTOM SHEETS & MODALS (Board Summary, Scorecard, Auction, Last Trick, Menu)
+       ============================================================ -->
+
+  <!-- Board Complete Result Modal -->
+  <div id="board-result-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Board Result">
+    <div class="modal-sheet result-sheet">
+      <div class="modal-header">
+        <div>
+          <span id="res-board-tag" class="modal-kicker">Board 1 of 8 · None Vul</span>
+          <h2 id="res-contract-title" class="modal-title">4♠ by South · Made +1</h2>
+        </div>
+        <button id="res-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
+      </div>
+
+      <div class="score-hero-grid">
+        <div class="score-tile">
+          <span class="tile-label">NS Score</span>
+          <strong id="res-ns-score" class="tile-value">+450</strong>
+        </div>
+        <div class="score-tile">
+          <span class="tile-label">DD Par</span>
+          <strong id="res-par-score" class="tile-value">…</strong>
+          <span id="res-par-contract" class="tile-sub">Solving…</span>
+        </div>
+        <div class="score-tile tile-accent">
+          <span id="res-metric-label" class="tile-label">vs Par IMP</span>
+          <strong id="res-metric-value" class="tile-value">…</strong>
+          <span id="res-running-total" class="tile-sub"></span>
+        </div>
+      </div>
+
+      <!-- Compact 4-Hand Deal Review & DD Tricks Table -->
+      <div class="review-section">
+        <div class="review-tabs">
+          <button type="button" class="tab-btn is-active" data-res-tab="hands">All 4 Hands</button>
+          <button type="button" class="tab-btn" data-res-tab="dd">DD Makeable</button>
+          <button type="button" class="tab-btn" data-res-tab="notes">Bot Notes</button>
+        </div>
+        <div id="res-tab-hands" class="review-panel"></div>
+        <div id="res-tab-dd" class="review-panel hidden"></div>
+        <div id="res-tab-notes" class="review-panel hidden"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="res-next-btn" type="button" class="btn-primary btn-full btn-lg">Next Board →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Match Scorecard Modal -->
+  <div id="scorecard-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Match Scorecard">
+    <div class="modal-sheet scorecard-sheet">
+      <div class="modal-header">
+        <div>
+          <span id="sc-subtitle" class="modal-kicker">Match #482910 · 8 Boards · IMP · CCBA</span>
+          <h2 id="sc-title" class="modal-title">Match Scorecard</h2>
+        </div>
+        <button id="sc-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
+      </div>
+
+      <div id="sc-summary-strip" class="sc-summary-strip"></div>
+
+      <div class="sc-table-wrap">
+        <table class="sc-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Vul</th>
+              <th>Contract</th>
+              <th>NS</th>
+              <th>Par</th>
+              <th id="sc-col-metric">IMP</th>
+            </tr>
+          </thead>
+          <tbody id="sc-tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="modal-footer modal-footer-row">
+        <button id="sc-copy-wechat-btn" type="button" class="btn-gold">Copy for WeChat</button>
+        <button id="sc-new-match-btn" type="button" class="btn-subtle">New Match</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auction History Sheet -->
+  <div id="auction-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Full Auction">
+    <div class="modal-sheet compact-sheet">
+      <div class="modal-header">
+        <h2 class="modal-title">Auction History</h2>
+        <button id="auction-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
+      </div>
+      <div class="auction-grid-head">
+        <span>W</span><span>N</span><span>E</span><span>S</span>
+      </div>
+      <div id="auction-modal-body" class="auction-grid-body auction-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Last Trick Sheet -->
+  <div id="last-trick-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Last Trick">
+    <div class="modal-sheet compact-sheet">
+      <div class="modal-header">
+        <div>
+          <span id="lt-kicker" class="modal-kicker">Previous Trick</span>
+          <h2 id="lt-title" class="modal-title">Last Trick</h2>
+        </div>
+        <button id="lt-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
+      </div>
+      <div id="lt-body" class="lt-body"></div>
+    </div>
+  </div>
+
+  <!-- Settings & Menu Sheet -->
+  <div id="menu-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Settings">
+    <div class="modal-sheet compact-sheet">
+      <div class="modal-header">
+        <div>
+          <span id="menu-match-code" class="modal-kicker">Match #482910 · CCBA</span>
+          <h2 class="modal-title">Table Settings</h2>
+        </div>
+        <button id="menu-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
+      </div>
+
+      <div class="menu-list">
+        <label class="toggle-row">
+          <div>
+            <strong>4-Color Suits</strong>
+            <span>Blue ♦ &amp; Green ♣ (Xinrui style)</span>
+          </div>
+          <input id="pref-four-color" type="checkbox" checked />
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <strong>2-Tap Confirm (Xinrui)</strong>
+            <span>1st tap highlights card/bid, 2nd tap plays</span>
+          </div>
+          <input id="pref-two-tap" type="checkbox" checked />
+        </label>
+
+        <button id="menu-copy-code-btn" type="button" class="btn-subtle btn-full">Copy Match Code for Friends</button>
+        <button id="menu-restart-board-btn" type="button" class="btn-subtle btn-full">Restart Current Board</button>
+        <button id="menu-new-match-btn" type="button" class="btn-danger-outline btn-full">Back to Match Lobby</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Subtle Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/mobile.js?v=0.7.0"></script>
+</body>
+</html>

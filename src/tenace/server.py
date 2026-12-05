@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+import hashlib
 import hmac
 import logging
 import os
@@ -108,14 +109,18 @@ _ACTION_LABEL_TO_ID: dict[str, int] = {
 }
 
 __all__ = [
+    "InviteAuthRequest",
     "MatchRequest",
     "MatchResponse",
     "SkillDetailResponse",
     "SkillListResponse",
     "StepRequest",
     "StepResponse",
+    "TableParRequest",
+    "TableParResponse",
     "TableStateRequest",
     "TableStateResponse",
+    "compute_table_par",
     "compute_table_state",
     "create_app",
     "default_dds_worlds_from_env",
@@ -461,6 +466,39 @@ class TableStateResponse(BaseModel):
     completed_tricks: list[CompletedTrickView]
     legal_actions: list[LegalActionView]
     terminal_result: TerminalResultView | None
+
+
+class TableParRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tournament_seed: int = Field(default=42, ge=0, le=_MAX_INT32)
+    board_number: int = Field(default=1, ge=1, le=_MAX_BOARD_NUMBER)
+
+    @field_validator("tournament_seed", "board_number", mode="before")
+    @classmethod
+    def _reject_bool_ints(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean value is not valid for integer field")
+        return value
+
+
+class TableParResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tournament_seed: int
+    board_number: int
+    dealer: SeatName
+    ns_vulnerable: bool
+    ew_vulnerable: bool
+    par_ns_score: int
+    par_contract: str
+    dd_tricks: dict[SeatName, dict[Literal["C", "D", "H", "S", "NT"], int]]
+
+
+class InviteAuthRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: StrictStr
 
 
 class MatchRequest(BaseModel):
@@ -1181,6 +1219,197 @@ def compute_table_state(req: TableStateRequest) -> TableStateResponse:
     )
 
 
+_DENOM_KEYS: tuple[Literal["C", "D", "H", "S", "NT"], ...] = (
+    "C",
+    "D",
+    "H",
+    "S",
+    "NT",
+)
+_SEAT_SHORT = ("N", "E", "S", "W")
+_INVITE_COOKIE_NAME = "tenace_invite"
+_UNSET: Any = object()
+
+
+def _invite_cookie_token(secret: str) -> str:
+    return hmac.new(
+        secret.encode("utf-8"),
+        b"tenace-web-invite-v1",
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _is_invite_exempt_path(path: str) -> bool:
+    if _is_seat_api_path(path):
+        return True
+    if path.startswith("/static/"):
+        return True
+    return path in (
+        "/",
+        "/mobile",
+        "/manifest.webmanifest",
+        "/sw.js",
+        "/health",
+        "/healthz",
+        "/v1/auth/status",
+        "/v1/auth/invite",
+        "/v1/admin/config",
+    )
+
+
+def compute_table_par(req: TableParRequest) -> TableParResponse:
+    """Compute exact Double-Dummy makeable tricks and WBF minimax Par for a dealt board."""
+    runner = DuplicateMatchRunner(tournament_seed=req.tournament_seed)
+    state = runner._new_dealt_board_state(req.board_number)
+    dealer, dealer_vul, non_dealer_vul = wbf_board_params(req.board_number)
+    dealer_seat = Seat(dealer)
+    ns_vul = dealer_vul if dealer in (0, 2) else non_dealer_vul
+    ew_vul = non_dealer_vul if dealer in (0, 2) else dealer_vul
+
+    # OpenSpiel contract index layout (421 total):
+    #   0 = Passed Out
+    #   1 + bid_idx * 12 + declarer * 3 + doubled
+    #   where bid_idx in 0..34 ((level - 1) * 5 + denom), declarer in 0..3 (N,E,S,W),
+    #   doubled in 0..2 (undoubled, X, XX). Scores are from NS (player 0) perspective.
+    scores = state.score_for_contracts(0, list(range(421)))
+
+    def _contract_idx(bid_idx: int, declarer: int, doubled: int) -> int:
+        return 1 + bid_idx * 12 + declarer * 3 + doubled
+
+    # 1. Derive exact makeable DD tricks (0..13) for every (seat, denom).
+    dd_tricks: dict[SeatName, dict[Literal["C", "D", "H", "S", "NT"], int]] = {}
+    for dec in range(4):
+        is_ns = dec in (0, 2)
+        vul = ns_vul if is_ns else ew_vul
+        seat_map: dict[Literal["C", "D", "H", "S", "NT"], int] = {}
+        for denom_idx, denom_key in enumerate(_DENOM_KEYS):
+            max_made_level = 0
+            for level in range(1, 8):
+                bid_idx = (level - 1) * 5 + denom_idx
+                sc = scores[_contract_idx(bid_idx, dec, 0)]
+                made = (sc > 0) if is_ns else (sc < 0)
+                if made:
+                    max_made_level = level
+                else:
+                    break
+            if max_made_level > 0:
+                tricks = 6 + max_made_level
+            else:
+                # 1-level failed: recover exact tricks (0..6) from undoubled undertrick penalty.
+                sc1 = scores[_contract_idx(denom_idx, dec, 0)]
+                unit = 100 if vul else 50
+                down = abs(sc1) // unit
+                tricks = max(0, min(6, 7 - down))
+            seat_map[denom_key] = int(tricks)
+        dd_tricks[Seat(dec).name] = seat_map  # type: ignore[index]
+
+    def _format_par_contract(
+        bid_idx: int,
+        dec: int,
+        doubled: bool,
+    ) -> str:
+        level = 1 + bid_idx // 5
+        denom_key = _DENOM_KEYS[bid_idx % 5]
+        seat_short = _SEAT_SHORT[dec]
+        tricks = dd_tricks[Seat(dec).name][denom_key]  # type: ignore[index]
+        target = 6 + level
+        if doubled:
+            down = max(1, target - tricks)
+            return f"{level}{denom_key}X-{down} by {seat_short}"
+        # Canonical WBF/DDS Par label: show exact level for partscore/slam,
+        # or game level (+overtricks) when making game with overtricks.
+        make_level = max(level, tricks - 6)
+        game_level = 3 if denom_key == "NT" else 4 if denom_key in ("H", "S") else 5
+        if make_level >= 6 or make_level <= game_level:
+            return f"{make_level}{denom_key} by {seat_short}"
+        disp_level = max(level, game_level)
+        over = tricks - (6 + disp_level)
+        over_str = f"+{over}" if over > 0 else ""
+        return f"{disp_level}{denom_key}{over_str} by {seat_short}"
+
+    # 2. Compute exact dealer-aware WBF minimax Double-Dummy Par via backward induction.
+    # For each (bid_idx, side), side selects the better declarer and defenders double iff failing.
+    val_ns: list[tuple[int, str]] = []
+    val_ew: list[tuple[int, str]] = []
+    for bid_idx in range(35):
+        best_ns_score = -10**9
+        best_ns_label = ""
+        for dec in (0, 2):
+            s_u = int(scores[_contract_idx(bid_idx, dec, 0)])
+            s_x = int(scores[_contract_idx(bid_idx, dec, 1)])
+            eff = min(s_u, s_x)
+            if eff > best_ns_score:
+                best_ns_score = eff
+                best_ns_label = _format_par_contract(bid_idx, dec, s_x < s_u)
+        val_ns.append((best_ns_score, best_ns_label))
+
+        best_ew_score = 10**9
+        best_ew_label = ""
+        for dec in (1, 3):
+            s_u = int(scores[_contract_idx(bid_idx, dec, 0)])
+            s_x = int(scores[_contract_idx(bid_idx, dec, 1)])
+            eff = max(s_u, s_x)
+            if eff < best_ew_score:
+                best_ew_score = eff
+                best_ew_label = _format_par_contract(bid_idx, dec, s_x > s_u)
+        val_ew.append((best_ew_score, best_ew_label))
+
+    # dp_ns[b] = (score, label) once NS holds bid b and EW chooses pass vs higher overbid.
+    # dp_ew[b] = (score, label) once EW holds bid b and NS chooses pass vs higher overbid.
+    dp_ns: list[tuple[int, str]] = [(0, "")] * 35
+    dp_ew: list[tuple[int, str]] = [(0, "")] * 35
+    for b in range(34, -1, -1):
+        # EW minimizes NS score after NS bids b
+        cur_sc, cur_lbl = val_ns[b]
+        for b_next in range(b + 1, 35):
+            if dp_ew[b_next][0] < cur_sc:
+                cur_sc, cur_lbl = dp_ew[b_next]
+        dp_ns[b] = (cur_sc, cur_lbl)
+
+        # NS maximizes NS score after EW bids b
+        cur_sc, cur_lbl = val_ew[b]
+        for b_next in range(b + 1, 35):
+            if dp_ns[b_next][0] > cur_sc:
+                cur_sc, cur_lbl = dp_ns[b_next]
+        dp_ew[b] = (cur_sc, cur_lbl)
+
+    # Root decision: dealer's side opens any bid or passes to the other side.
+    # Scanning b from 0..34 with strict improvement prefers the lowest contract on ties.
+    best_ns_open = (0, "Passed Out")
+    for b in range(35):
+        if dp_ns[b][0] > best_ns_open[0]:
+            best_ns_open = dp_ns[b]
+
+    best_ew_open = (0, "Passed Out")
+    for b in range(35):
+        if dp_ew[b][0] < best_ew_open[0]:
+            best_ew_open = dp_ew[b]
+
+    if dealer in (0, 2):
+        # NS acts first: pass hands opening choice to EW (value = best_ew_open), or open any b.
+        par_score, par_contract = best_ew_open
+        for b in range(35):
+            if dp_ns[b][0] > par_score:
+                par_score, par_contract = dp_ns[b]
+    else:
+        # EW acts first: pass hands opening choice to NS (value = best_ns_open), or open any b.
+        par_score, par_contract = best_ns_open
+        for b in range(35):
+            if dp_ew[b][0] < par_score:
+                par_score, par_contract = dp_ew[b]
+
+    return TableParResponse(
+        tournament_seed=req.tournament_seed,
+        board_number=req.board_number,
+        dealer=dealer_seat.name,  # type: ignore[arg-type]
+        ns_vulnerable=ns_vul,
+        ew_vulnerable=ew_vul,
+        par_ns_score=int(par_score),
+        par_contract=par_contract,
+        dd_tricks=dd_tricks,
+    )
+
+
 class AdminConfigResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1249,6 +1478,7 @@ def create_app(
     admin_token: str | None = None,
     seat_api_token: str | None = None,
     seat_api_only: bool | None = None,
+    web_invite_code: str | None = _UNSET,
 ) -> FastAPI:
     """Create the stateless FastAPI service for Tenace on Google Cloud Run."""
     initial_profile = (
@@ -1294,6 +1524,29 @@ def create_app(
     else:
         raw_seat_only = _opt_env(os.environ, "TENACE_SEAT_API_ONLY")
         resolved_seat_api_only = (raw_seat_only or "").lower() in ("1", "true", "yes")
+
+    if web_invite_code is _UNSET:
+        resolved_web_invite_code = _opt_env(os.environ, "TENACE_WEB_INVITE_CODE")
+    elif web_invite_code is None:
+        resolved_web_invite_code = None
+    else:
+        stripped_invite = web_invite_code.strip()
+        resolved_web_invite_code = stripped_invite if stripped_invite else None
+    expected_invite_token = (
+        _invite_cookie_token(resolved_web_invite_code)
+        if resolved_web_invite_code
+        else None
+    )
+
+    def _has_valid_invite_cookie(request: Request) -> bool:
+        if not expected_invite_token:
+            return True
+        cookie_val = request.cookies.get(_INVITE_COOKIE_NAME) or ""
+        return bool(cookie_val) and hmac.compare_digest(cookie_val, expected_invite_token)
+
+    table_par_lock = threading.Lock()
+    table_par_cache: OrderedDict[tuple[int, int], TableParResponse] = OrderedDict()
+    max_table_par_entries = 256
 
     config_lock = threading.Lock()
     runtime_config: dict[str, Any] = {
@@ -1396,6 +1649,18 @@ def create_app(
                     headers={"Access-Control-Allow-Origin": "*"},
                 )
 
+        if (
+            resolved_web_invite_code
+            and not _is_invite_exempt_path(path)
+            and request.method.upper() != "OPTIONS"
+            and not _has_valid_invite_cookie(request)
+        ):
+            return JSONResponse(
+                {"error": "Invite passcode required"},
+                status_code=401,
+                headers={"Access-Control-Allow-Origin": "*"},
+            )
+
         try:
             response = await call_next(request)
         except Exception as exc:
@@ -1417,6 +1682,67 @@ def create_app(
             media_type="text/html; charset=utf-8",
             headers={"Cache-Control": "no-cache"},
         )
+
+    @app.get("/mobile", include_in_schema=False)
+    async def mobile_page() -> FileResponse:
+        return FileResponse(
+            WEB_DIR / "mobile.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def web_manifest() -> FileResponse:
+        return FileResponse(
+            WEB_DIR / "manifest.webmanifest",
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def service_worker_js() -> FileResponse:
+        return FileResponse(
+            WEB_DIR / "sw.js",
+            media_type="application/javascript; charset=utf-8",
+            headers={
+                "Cache-Control": "no-cache",
+                "Service-Worker-Allowed": "/",
+            },
+        )
+
+    @app.get("/v1/auth/status")
+    async def auth_status_endpoint(request: Request) -> dict[str, bool]:
+        if not resolved_web_invite_code:
+            return {"invite_required": False, "authenticated": True}
+        return {
+            "invite_required": True,
+            "authenticated": _has_valid_invite_cookie(request),
+        }
+
+    @app.post("/v1/auth/invite")
+    async def auth_invite_endpoint(
+        req: InviteAuthRequest,
+        request: Request,
+    ) -> JSONResponse:
+        if not resolved_web_invite_code or not expected_invite_token:
+            return JSONResponse({"authenticated": True})
+        if not hmac.compare_digest(req.code.strip(), resolved_web_invite_code):
+            raise HTTPException(status_code=403, detail="Invalid invite passcode")
+        resp = JSONResponse({"authenticated": True})
+        is_https = (
+            request.url.scheme == "https"
+            or (request.headers.get("x-forwarded-proto") or "").lower() == "https"
+        )
+        resp.set_cookie(
+            key=_INVITE_COOKIE_NAME,
+            value=expected_invite_token,
+            max_age=30 * 24 * 3600,
+            httponly=True,
+            samesite="lax",
+            secure=is_https,
+            path="/",
+        )
+        return resp
 
     def resolve_skill_or_http_error(
         skill_id: str,
@@ -1576,6 +1902,25 @@ def create_app(
             return compute_table_state(req)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/v1/table/par", response_model=TableParResponse)
+    def table_par_endpoint(req: TableParRequest) -> TableParResponse:
+        cache_key = (req.tournament_seed, req.board_number)
+        with table_par_lock:
+            cached = table_par_cache.get(cache_key)
+            if cached is not None:
+                table_par_cache.move_to_end(cache_key)
+                return cached
+        try:
+            computed = compute_table_par(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        with table_par_lock:
+            table_par_cache[cache_key] = computed
+            table_par_cache.move_to_end(cache_key)
+            while len(table_par_cache) > max_table_par_entries:
+                table_par_cache.popitem(last=False)
+        return computed
 
     @app.post("/v1/step", response_model=StepResponse)
     def step_endpoint(req: StepRequest) -> StepResponse:
