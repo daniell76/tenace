@@ -345,6 +345,8 @@ def test_tracked_files_contain_no_sensitive_identifiers() -> None:
         file_path = REPO_ROOT / rel_path
         if not file_path.is_file():
             continue
+        if file_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".ico", ".woff", ".woff2"}:
+            continue
         content = file_path.read_text(encoding="utf-8")
         for literal in dynamic_forbidden_literals:
             assert literal not in content, (

@@ -1479,6 +1479,7 @@ def create_app(
     seat_api_token: str | None = None,
     seat_api_only: bool | None = None,
     web_invite_code: str | None = _UNSET,
+    fast_auction: bool | None = None,
 ) -> FastAPI:
     """Create the stateless FastAPI service for Tenace on Google Cloud Run."""
     initial_profile = (
@@ -1524,6 +1525,12 @@ def create_app(
     else:
         raw_seat_only = _opt_env(os.environ, "TENACE_SEAT_API_ONLY")
         resolved_seat_api_only = (raw_seat_only or "").lower() in ("1", "true", "yes")
+
+    if fast_auction is not None:
+        resolved_fast_auction = bool(fast_auction)
+    else:
+        raw_fast_auc = _opt_env(os.environ, "TENACE_FAST_AUCTION")
+        resolved_fast_auction = (raw_fast_auc or "").lower() in ("1", "true", "yes")
 
     if web_invite_code is _UNSET:
         resolved_web_invite_code = _opt_env(os.environ, "TENACE_WEB_INVITE_CODE")
@@ -1999,6 +2006,7 @@ def create_app(
             convention_card=active_card,
             opponent_convention_card=opponent_card,
             scoring_mode=req.scoring_mode,
+            fast_auction=resolved_fast_auction,
         )
         if req.prior_strategy is not None:
             agent.strategy = req.prior_strategy

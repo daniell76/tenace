@@ -51,6 +51,7 @@ def build_strategist_system_prompt(
     phase: str = "auction",
     *,
     opponent_convention_card: ConventionCard | None = None,
+    fast_auction: bool = False,
 ) -> str:
     """Render the exact Layer-1 Strategist system prompt for `convention_card` and `phase`."""
     detailed_section = ""
@@ -120,6 +121,21 @@ def build_strategist_system_prompt(
         if phase == "play"
         else f"{directive}\n"
     )
+    constraint_rules = (
+        "FAST AUCTION OUTPUT RULE: Leave `seat_constraints` as `{}` and `assumptions` as `[]`. "
+        "Start `plan_summary` with your single exact legal call in <=15 words "
+        '(e.g., "Bid 1S; 14 HCP with 5 spades." or "Pass; 9 HCP flat.").'
+        if (phase == "auction" and fast_auction)
+        else (
+            "Constraint syntax rules for `seat_constraints`:\n"
+            "- Outer keys and inner `seat` values must use seat names: "
+            '"NORTH", "EAST", "SOUTH", or "WEST".\n'
+            "- Suit keys in `min_suit_lengths` and `max_suit_lengths` must use suit names: "
+            '"CLUBS", "DIAMONDS", "HEARTS", or "SPADES".\n'
+            '- `likely_cards` accepts canonical card strings like "S:A" or "H:K" (or omit/empty list `[]`).\n'
+            "- Ensure `min_hcp <= max_hcp` (0..37) and `min_suit_lengths[s] <= max_suit_lengths[s]` (0..13)."
+        )
+    )
     return (
         "You are Tenace Layer 1 Strategist, an expert Contract Bridge planner.\n"
         f"Partnership System: {convention_card.name}\n"
@@ -130,13 +146,7 @@ def build_strategist_system_prompt(
         "Synthesize a coherent multi-trick or multi-round StrategyState based ONLY on "
         "legal public information and your own visible cards.\n"
         f"{play_guidance}"
-        "Constraint syntax rules for `seat_constraints`:\n"
-        "- Outer keys and inner `seat` values must use seat names: "
-        '"NORTH", "EAST", "SOUTH", or "WEST".\n'
-        "- Suit keys in `min_suit_lengths` and `max_suit_lengths` must use suit names: "
-        '"CLUBS", "DIAMONDS", "HEARTS", or "SPADES".\n'
-        "- `likely_cards` accepts canonical card strings like \"S:A\" or \"H:K\" (or omit/empty list `[]`).\n"
-        "- Ensure `min_hcp <= max_hcp` (0..37) and `min_suit_lengths[s] <= max_suit_lengths[s]` (0..13)."
+        f"{constraint_rules}"
     )
 
 _SUIT_DISPLAY_ORDER = (Suit.SPADES, Suit.HEARTS, Suit.DIAMONDS, Suit.CLUBS)
@@ -417,10 +427,12 @@ class StrategistEngine:
         client: StructuredModelClient,
         convention_card: ConventionCard = SAYC_CONVENTION_CARD,
         opponent_convention_card: ConventionCard | None = None,
+        fast_auction: bool = False,
     ) -> None:
         self.client = client
         self.convention_card = convention_card
         self.opponent_convention_card = opponent_convention_card
+        self.fast_auction = bool(fast_auction)
 
     def should_replan(
         self,
@@ -457,6 +469,7 @@ class StrategistEngine:
             self.convention_card,
             phase=facts.phase,
             opponent_convention_card=self.opponent_convention_card,
+            fast_auction=self.fast_auction,
         )
 
         dummy_line = (

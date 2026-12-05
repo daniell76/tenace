@@ -253,15 +253,18 @@ class TenaceAgent:
         opponent_convention_card: ConventionCard | None = None,
         max_play_replans: int = 3,
         scoring_mode: Literal["IMP", "MP"] = "IMP",
+        fast_auction: bool = False,
     ) -> None:
         self.seat = Seat(seat)
         self.scoring_mode: Literal["IMP", "MP"] = scoring_mode
+        self.fast_auction: bool = bool(fast_auction)
         self.tracker = RuleFactTracker()
         self.opponent_convention_card = opponent_convention_card
         self.strategist = StrategistEngine(
             client=strategist_client,
             convention_card=convention_card,
             opponent_convention_card=opponent_convention_card,
+            fast_auction=self.fast_auction,
         )
         self.evaluator = TacticalOptionEvaluator(
             client=evaluator_client,
@@ -354,6 +357,26 @@ class TenaceAgent:
         if len(candidates) == 1:
             self.forced_moves += 1
             return candidates[0].action
+
+        # Opt-in Fast Auction 0-LLM Pass for flat busted hands (<=5 HCP, no 5-card suit)
+        # whenever partner has not yet made any non-Pass call. Preserves responses to
+        # partner's 2C forcing, major openings, 1NT transfers, and takeout doubles.
+        if (
+            self.fast_auction
+            and facts.phase == "auction"
+            and facts.own_hcp <= 5
+            and any(c.action == PASS_ACTION for c in candidates)
+            and not any(
+                s == self.seat.partner and call != PASS_ACTION
+                for s, call in facts.auction_calls
+            )
+        ):
+            suit_counts_fast: dict[Suit, int] = {st: 0 for st in Suit}
+            for card in facts.own_cards:
+                suit_counts_fast[card_suit(card)] += 1
+            if max(suit_counts_fast.values(), default=0) <= 4:
+                self.forced_moves += 1
+                return PASS_ACTION
 
         self._prev_voids = {s: set(voids) for s, voids in facts.known_voids.items()}
 
@@ -453,6 +476,19 @@ class TenaceAgent:
                 self._dummy_seen = True
 
         assert self.strategy is not None
+
+        # Opt-in Fast Auction: when L1 freshly planned an unambiguous legal call (or retained
+        # a flat-bust Pass with no new partner bid), skip the redundant 3-5s L2 full-auction
+        # re-scoring pass. Hedged L1 directives automatically fall through to L2.
+        if self.fast_auction and facts.phase == "auction":
+            direct_bid = extract_recommended_auction_action(
+                self.strategy.plan_summary, candidates
+            )
+            if direct_bid is not None and (
+                strategy_updated_this_turn
+                or (not needs_auction_replan and direct_bid == PASS_ACTION)
+            ):
+                return direct_bid
 
         # Layer 3 Constrained DDS Scoring (per-partnership system disclosure!)
         card_system_id = self.strategist.convention_card.id

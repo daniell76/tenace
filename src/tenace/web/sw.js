@@ -1,5 +1,5 @@
 /* Tenace Mobile PWA Service Worker — minimal network-first shell cache */
-const CACHE_NAME = "tenace-mobile-v0.7.0";
+const CACHE_NAME = "tenace-mobile-v0.7.1";
 const SHELL_ASSETS = [
   "/mobile",
   "/manifest.webmanifest",

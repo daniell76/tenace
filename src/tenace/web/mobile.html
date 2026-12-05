@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/tenace-icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/tenace-icon-180.png" />
-  <link rel="stylesheet" href="/static/mobile.css?v=0.7.0" />
+  <link rel="stylesheet" href="/static/mobile.css?v=0.7.1" />
 </head>
 <body class="four-color">
   <!-- ============================================================
@@ -412,6 +412,14 @@
           <input id="pref-two-tap" type="checkbox" checked />
         </label>
 
+        <label class="toggle-row">
+          <div>
+            <strong>Auto-Play Singletons</strong>
+            <span>Play automatically when only 1 legal card remains</span>
+          </div>
+          <input id="pref-auto-singleton" type="checkbox" checked />
+        </label>
+
         <button id="menu-copy-code-btn" type="button" class="btn-subtle btn-full">Copy Match Code for Friends</button>
         <button id="menu-restart-board-btn" type="button" class="btn-subtle btn-full">Restart Current Board</button>
         <button id="menu-new-match-btn" type="button" class="btn-danger-outline btn-full">Back to Match Lobby</button>
@@ -422,6 +430,6 @@
   <!-- Subtle Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/mobile.js?v=0.7.0"></script>
+  <script src="/static/mobile.js?v=0.7.1"></script>
 </body>
 </html>

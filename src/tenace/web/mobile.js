@@ -178,6 +178,7 @@
   let prefs = {
     fourColor: true,
     twoTapConfirm: true,
+    autoPlaySingleton: true,
   };
 
   let lobbyConfig = {
@@ -191,6 +192,8 @@
   let tableState = null;
   let pendingSelection = null; // { kind: "card"|"bid", value: string, actionId: number, label: string }
   let trickPauseTimer = null;
+  let autoPlayTimer = null;
+  let autoPlayingCardLabel = null;
   let displayedCompletedTrick = null; // shown briefly for 950ms right when trick 4 finishes
   let activeRunToken = 0;
   let activeAbort = null;
@@ -205,6 +208,7 @@
         const parsed = JSON.parse(raw);
         prefs.fourColor = parsed.fourColor !== false;
         prefs.twoTapConfirm = parsed.twoTapConfirm !== false;
+        prefs.autoPlaySingleton = parsed.autoPlaySingleton !== false;
       }
     } catch (_) {
       /* ignore storage errors */
@@ -226,8 +230,10 @@
     document.body.classList.toggle("two-color", !prefs.fourColor);
     const fcEl = document.getElementById("pref-four-color");
     const ttEl = document.getElementById("pref-two-tap");
+    const asEl = document.getElementById("pref-auto-singleton");
     if (fcEl) fcEl.checked = prefs.fourColor;
     if (ttEl) ttEl.checked = prefs.twoTapConfirm;
+    if (asEl) asEl.checked = prefs.autoPlaySingleton;
   }
 
   function loadSavedMatch() {
@@ -400,6 +406,11 @@
       clearTimeout(trickPauseTimer);
       trickPauseTimer = null;
     }
+    if (autoPlayTimer) {
+      clearTimeout(autoPlayTimer);
+      autoPlayTimer = null;
+    }
+    autoPlayingCardLabel = null;
     displayedCompletedTrick = null;
     botThinkingSeat = null;
     pendingSelection = null;
@@ -572,6 +583,25 @@
     // Human turn when current_player === "SOUTH" (includes playing Dummy NORTH when South declares!)
     if (nextState.current_player === "SOUTH") {
       botThinkingSeat = null;
+      // Xinrui-style Auto-Play Singleton: when only 1 legal card can be played in this trick
+      // (either from South's hand or Dummy North under South's control), play automatically!
+      if (
+        prefs.autoPlaySingleton &&
+        nextState.phase === "play" &&
+        Array.isArray(nextState.legal_actions) &&
+        nextState.legal_actions.length === 1
+      ) {
+        const soleLabel = nextState.legal_actions[0].label;
+        autoPlayingCardLabel = soleLabel;
+        renderTable();
+        autoPlayTimer = setTimeout(() => {
+          autoPlayTimer = null;
+          autoPlayingCardLabel = null;
+          if (myToken !== activeRunToken) return;
+          commitHumanAction(soleLabel);
+        }, 260);
+        return;
+      }
       renderTable();
       return;
     }
@@ -654,7 +684,7 @@
 
   async function commitHumanAction(actionLabel) {
     if (!match || !tableState || tableState.current_player !== "SOUTH") return;
-    if (displayedCompletedTrick) return;
+    if (displayedCompletedTrick || autoPlayingCardLabel) return;
     haptic(14);
 
     const prevCompleted = tableState.completed_tricks ? tableState.completed_tricks.length : 0;
@@ -705,6 +735,7 @@
       dismissTrickPauseNow();
       return;
     }
+    if (autoPlayingCardLabel) return;
     if (!isActionLegal(cardLabel)) return;
 
     if (!prefs.twoTapConfirm) {
@@ -1124,6 +1155,9 @@
         playStatus.textContent = `${trickObj.winner.charAt(0) + trickObj.winner.slice(1).toLowerCase()} wins Trick ${trickObj.trick_number}`;
       } else if (botThinkingSeat) {
         playStatus.textContent = `${botThinkingSeat.charAt(0) + botThinkingSeat.slice(1).toLowerCase()} thinking…`;
+      } else if (autoPlayingCardLabel) {
+        const p = parseCard(autoPlayingCardLabel);
+        playStatus.textContent = `Auto-playing ${p.symbol}${p.displayRank}…`;
       } else if (isHumanTurn) {
         playStatus.textContent =
           tableState.acting_hand === "NORTH"
@@ -1625,6 +1659,10 @@
       pendingSelection = null;
       savePrefs();
       renderTable();
+    });
+    $("pref-auto-singleton").addEventListener("change", (ev) => {
+      prefs.autoPlaySingleton = ev.target.checked;
+      savePrefs();
     });
     $("menu-copy-code-btn").addEventListener("click", () => {
       if (match) copyText(String(match.seed), `Match Code #${match.seed} copied`);
