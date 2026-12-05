@@ -199,6 +199,8 @@ def test_21gf_gib_skill_includes_hillclimb_v063_calibration_notes() -> None:
     assert "captaincy" in combined.lower() and "4NT" in combined
     assert "reverse" in combined.lower() and "singleton" in combined.lower()
     assert "favorable" in combined.lower()
+    assert "texas" in combined.lower() and "4D" in combined and "4H" in combined
+    assert "gerber" in combined.lower()
 
 
 def test_third_hand_lowest_touching_honor_hides_higher_honors_on_defense() -> None:
