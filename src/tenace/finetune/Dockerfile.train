@@ -1,0 +1,23 @@
+FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+RUN pip install --upgrade pip && \
+    pip install \
+      "transformers>=4.50.0" \
+      "peft>=0.14.0" \
+      "trl>=0.15.0" \
+      "accelerate>=1.3.0" \
+      "bitsandbytes>=0.45.0" \
+      "datasets>=3.2.0" \
+      "google-cloud-storage>=2.18.0" \
+      "huggingface-hub>=0.28.0"
+
+COPY src/tenace/finetune /app/tenace/finetune
+ENV PYTHONPATH=/app
+
+ENTRYPOINT ["python", "-m", "tenace.finetune.train_lora"]

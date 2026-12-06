@@ -74,6 +74,7 @@ _MODEL_PRICING_PER_1M: dict[str, tuple[float, float, float]] = {
     "gemini-4-neon": (3.00, 0.15, 15.00),
     "gemini-4-hydrogen": (0.50, 0.05, 3.00),
     "gemini-4-carbon": (4.00, 0.20, 20.00),
+    "gemini-3.8-flash": (0.50, 0.05, 3.00),
 }
 _DEFAULT_PRICING_PER_1M: tuple[float, float, float] = (3.00, 0.15, 15.00)
 
@@ -256,6 +257,8 @@ class VertexGeminiClient:
         thinking_level: Literal["MINIMAL", "LOW", "MEDIUM", "HIGH"] | None = None,
         thinking_budget: int | None = None,
         max_parse_retries: int = 2,
+        request_timeout_s: float | None = None,
+        fallback_client: StructuredModelClient | None = None,
         genai_client: Any | None = None,
         usage_tracker: ModelUsageTracker | None = None,
     ) -> None:
@@ -287,6 +290,16 @@ class VertexGeminiClient:
             raise ValueError(
                 f"max_parse_retries must be an integer >= 0, got {max_parse_retries!r}"
             )
+        if request_timeout_s is not None:
+            if (
+                isinstance(request_timeout_s, bool)
+                or not isinstance(request_timeout_s, (int, float))
+                or not math.isfinite(request_timeout_s)
+                or request_timeout_s <= 0.0
+            ):
+                raise ValueError(
+                    f"request_timeout_s must be a positive finite number, got {request_timeout_s!r}"
+                )
 
         self.project = cleaned_project
         self.location = cleaned_location
@@ -296,18 +309,32 @@ class VertexGeminiClient:
         self.thinking_level = thinking_level
         self.thinking_budget = thinking_budget
         self.max_parse_retries = max_parse_retries
+        self.request_timeout_s = (
+            float(request_timeout_s) if request_timeout_s is not None else None
+        )
+        self.fallback_client = fallback_client
         self._usage_tracker = (
             usage_tracker if usage_tracker is not None else GLOBAL_USAGE_TRACKER
         )
-        self._client = (
-            genai_client
-            if genai_client is not None
-            else genai.Client(
+        if genai_client is not None:
+            self._client = genai_client
+        elif self.request_timeout_s is not None:
+            timeout_ms = max(1000, int(round(self.request_timeout_s * 1000)))
+            self._client = genai.Client(
+                vertexai=True,
+                project=self.project,
+                location=self.location,
+                http_options=genai_types.HttpOptions(
+                    timeout=timeout_ms,
+                    retry_options=genai_types.HttpRetryOptions(attempts=1),
+                ),
+            )
+        else:
+            self._client = genai.Client(
                 vertexai=True,
                 project=self.project,
                 location=self.location,
             )
-        )
 
     def generate_structured(
         self,
@@ -330,47 +357,61 @@ class VertexGeminiClient:
         base_prompt = user_prompt.strip()
         current_prompt = base_prompt
         last_error: Exception | None = None
-        for attempt in range(self.max_parse_retries + 1):
-            resp = self._client.models.generate_content(
-                model=self.model,
-                contents=current_prompt,
-                config=genai_types.GenerateContentConfig(
-                    system_instruction=full_system_instruction,
-                    temperature=self.temperature,
-                    seed=self.seed,
-                    thinking_config=thinking_cfg,
-                    response_mime_type="application/json",
-                ),
-            )
-            usage = getattr(resp, "usage_metadata", None)
-            if usage is not None:
-                self._usage_tracker.record_l1(
+        try:
+            for attempt in range(self.max_parse_retries + 1):
+                resp = self._client.models.generate_content(
                     model=self.model,
-                    prompt_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
-                    cached_tokens=int(getattr(usage, "cached_content_token_count", 0) or 0),
-                    output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0),
-                    thought_tokens=int(getattr(usage, "thoughts_token_count", 0) or 0),
+                    contents=current_prompt,
+                    config=genai_types.GenerateContentConfig(
+                        system_instruction=full_system_instruction,
+                        temperature=self.temperature,
+                        seed=self.seed,
+                        thinking_config=thinking_cfg,
+                        response_mime_type="application/json",
+                    ),
                 )
-            text = getattr(resp, "text", None)
-            try:
-                if not isinstance(text, str) or not text.strip():
-                    raise ValueError("Empty response from Vertex Gemini model")
-                return extract_json_object(text, schema)
-            except (ValueError, ValidationError) as exc:
-                last_error = exc
-                if attempt >= self.max_parse_retries:
-                    raise
-                err_brief = " | ".join(
-                    line.strip() for line in str(exc).splitlines() if line.strip()
-                )[:240]
-                current_prompt = (
-                    f"{base_prompt}\n\n"
-                    f"IMPORTANT CORRECTION: Your previous output could not be parsed ({err_brief}). "
-                    "Return ONLY a single complete, valid JSON object matching the schema with "
-                    "no markdown prose or truncated fields."
+                usage = getattr(resp, "usage_metadata", None)
+                if usage is not None:
+                    self._usage_tracker.record_l1(
+                        model=self.model,
+                        prompt_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
+                        cached_tokens=int(getattr(usage, "cached_content_token_count", 0) or 0),
+                        output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0),
+                        thought_tokens=int(getattr(usage, "thoughts_token_count", 0) or 0),
+                    )
+                text = getattr(resp, "text", None)
+                try:
+                    if not isinstance(text, str) or not text.strip():
+                        raise ValueError("Empty response from Vertex Gemini model")
+                    return extract_json_object(text, schema)
+                except (ValueError, ValidationError) as exc:
+                    last_error = exc
+                    if attempt >= self.max_parse_retries:
+                        raise
+                    err_brief = " | ".join(
+                        line.strip() for line in str(exc).splitlines() if line.strip()
+                    )[:240]
+                    current_prompt = (
+                        f"{base_prompt}\n\n"
+                        f"IMPORTANT CORRECTION: Your previous output could not be parsed ({err_brief}). "
+                        "Return ONLY a single complete, valid JSON object matching the schema with "
+                        "no markdown prose or truncated fields."
+                    )
+            assert last_error is not None
+            raise last_error
+        except Exception as exc:
+            if self.fallback_client is not None:
+                _COST_LOGGER.warning(
+                    "TENACE_L1_FALLBACK primary=%s timeout_s=%s err=%s: %s",
+                    self.model,
+                    self.request_timeout_s,
+                    type(exc).__name__,
+                    exc,
                 )
-        assert last_error is not None
-        raise last_error
+                return self.fallback_client.generate_structured(
+                    system_prompt, user_prompt, schema
+                )
+            raise
 
 
 class DiffusionSamplingConfig(BaseModel):

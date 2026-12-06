@@ -81,7 +81,7 @@ from tenace.layer3_rules import (
     collapse_equivalent_actions,
     trick_winner,
 )
-from tenace.models.clients import StructuredModelClient
+from tenace.models.clients import StructuredModelClient, VertexGeminiClient
 from tenace.skills import (
     BiddingSkill,
     BiddingSkillMeta,
@@ -228,6 +228,45 @@ def default_dds_worlds_from_env(env: Mapping[str, str] | None = None) -> int:
     if worlds < 1:
         raise ValueError(f"TENACE_DDS_WORLDS must be >= 1, got {worlds}")
     return worlds
+
+
+def default_max_play_replans_from_env(env: Mapping[str, str] | None = None) -> int:
+    """Read `TENACE_MAX_PLAY_REPLANS` from environment variables (default `3`, must be `>= 1`)."""
+    mapping = os.environ if env is None else env
+    raw = _opt_env(mapping, "TENACE_MAX_PLAY_REPLANS")
+    if raw is None:
+        return 3
+    replans = int(raw)
+    if replans < 1:
+        raise ValueError(f"TENACE_MAX_PLAY_REPLANS must be >= 1, got {replans}")
+    return replans
+
+
+def default_l1_timeout_s_from_env(env: Mapping[str, str] | None = None) -> float | None:
+    """Read optional `TENACE_L1_TIMEOUT_SECONDS` (positive float seconds)."""
+    mapping = os.environ if env is None else env
+    raw = _opt_env(mapping, "TENACE_L1_TIMEOUT_SECONDS")
+    if raw is None:
+        return None
+    timeout_s = float(raw)
+    if timeout_s <= 0.0:
+        raise ValueError(f"TENACE_L1_TIMEOUT_SECONDS must be > 0, got {timeout_s}")
+    return timeout_s
+
+
+def default_fallback_strategist_from_env(
+    env: Mapping[str, str] | None = None,
+) -> tuple[str | None, ThinkingLevel | None]:
+    """Read optional `TENACE_FALLBACK_STRATEGIST_MODEL` and its thinking level."""
+    mapping = os.environ if env is None else env
+    model = _opt_env(mapping, "TENACE_FALLBACK_STRATEGIST_MODEL")
+    if model is None:
+        return None, None
+    level = normalize_thinking_level(
+        _opt_env(mapping, "TENACE_FALLBACK_STRATEGIST_THINKING_LEVEL") or "LOW",
+        field_name="TENACE_FALLBACK_STRATEGIST_THINKING_LEVEL",
+    )
+    return model, level
 
 
 def resolve_server_bind(env: Mapping[str, str] | None = None) -> tuple[str, int]:
@@ -1483,6 +1522,10 @@ def create_app(
     seat_api_only: bool | None = None,
     web_invite_code: str | None = _UNSET,
     fast_auction: bool | None = None,
+    max_play_replans: int | None = None,
+    l1_timeout_s: float | None = None,
+    fallback_strategist_model: str | None = None,
+    fallback_strategist_thinking_level: ThinkingLevel | None = None,
 ) -> FastAPI:
     """Create the stateless FastAPI service for Tenace on Google Cloud Run."""
     initial_profile = (
@@ -1535,6 +1578,42 @@ def create_app(
         raw_fast_auc = _opt_env(os.environ, "TENACE_FAST_AUCTION")
         resolved_fast_auction = (raw_fast_auc or "").lower() in ("1", "true", "yes")
 
+    if max_play_replans is not None:
+        if (
+            isinstance(max_play_replans, bool)
+            or not isinstance(max_play_replans, int)
+            or max_play_replans < 1
+        ):
+            raise ValueError(
+                f"max_play_replans must be an integer >= 1, got {max_play_replans!r}"
+            )
+        resolved_max_play_replans = int(max_play_replans)
+    else:
+        resolved_max_play_replans = default_max_play_replans_from_env()
+
+    resolved_l1_timeout_s = (
+        float(l1_timeout_s)
+        if l1_timeout_s is not None
+        else default_l1_timeout_s_from_env()
+    )
+    if resolved_l1_timeout_s is not None and resolved_l1_timeout_s <= 0.0:
+        raise ValueError(f"l1_timeout_s must be > 0, got {resolved_l1_timeout_s!r}")
+
+    env_fb_model, env_fb_thinking = default_fallback_strategist_from_env()
+    resolved_fallback_model = (
+        fallback_strategist_model.strip()
+        if isinstance(fallback_strategist_model, str) and fallback_strategist_model.strip()
+        else env_fb_model
+    )
+    resolved_fallback_thinking: ThinkingLevel | None = (
+        normalize_thinking_level(
+            fallback_strategist_thinking_level,
+            field_name="fallback_strategist_thinking_level",
+        )
+        if fallback_strategist_thinking_level is not None
+        else (env_fb_thinking if resolved_fallback_model else None)
+    )
+
     if web_invite_code is _UNSET:
         resolved_web_invite_code = _opt_env(os.environ, "TENACE_WEB_INVITE_CODE")
     elif web_invite_code is None:
@@ -1586,9 +1665,11 @@ def create_app(
     # Fair-play per-(board, seat, own_hand) play-phase strategy cache for the
     # stateless Seat Robot API (/seat/play). Keyed strictly by public auction +
     # acting seat + acting seat's own hand so Tricks 2-13 reuse Trick 1's plan
-    # (replanning only on genuine surprises) with zero cross-seat leakage.
+    # and preserve `_play_strategist_calls` across stateless HTTP calls.
     seat_strategy_lock = threading.Lock()
-    seat_strategy_cache: OrderedDict[tuple[Any, ...], StrategyState] = OrderedDict()
+    seat_strategy_cache: OrderedDict[tuple[Any, ...], tuple[StrategyState, int]] = (
+        OrderedDict()
+    )
     max_seat_strategies = 256
 
     # Fair-play exact-request determinism cache for /seat/bid, /seat/lead, /seat/play.
@@ -1609,7 +1690,41 @@ def create_app(
                 client_cache.move_to_end(key)
                 return cached
             try:
-                built = build_clients_for_profile(profile)
+                strategist_client, evaluator_client = build_clients_for_profile(profile)
+                if (
+                    profile.mode == "vertex"
+                    and isinstance(strategist_client, VertexGeminiClient)
+                    and (
+                        resolved_l1_timeout_s is not None
+                        or resolved_fallback_model is not None
+                    )
+                ):
+                    fb_client: StructuredModelClient | None = None
+                    if resolved_fallback_model is not None and (
+                        resolved_fallback_model != profile.strategist_model
+                        or resolved_fallback_thinking != profile.strategist_thinking_level
+                    ):
+                        fb_timeout = (
+                            max(resolved_l1_timeout_s, 15.0)
+                            if resolved_l1_timeout_s is not None
+                            else 20.0
+                        )
+                        fb_client = VertexGeminiClient(
+                            project=profile.project,
+                            location=profile.strategist_location,
+                            model=resolved_fallback_model,
+                            thinking_level=resolved_fallback_thinking,
+                            request_timeout_s=fb_timeout,
+                        )
+                    strategist_client = VertexGeminiClient(
+                        project=profile.project,
+                        location=profile.strategist_location,
+                        model=profile.strategist_model,
+                        thinking_level=profile.strategist_thinking_level,
+                        request_timeout_s=resolved_l1_timeout_s,
+                        fallback_client=fb_client,
+                    )
+                built = (strategist_client, evaluator_client)
             except ValueError as exc:
                 status_code = 422 if is_caller_override else 500
                 raise HTTPException(status_code=status_code, detail=str(exc)) from exc
@@ -1954,8 +2069,11 @@ def create_app(
                 table_par_cache.popitem(last=False)
         return computed
 
-    @app.post("/v1/step", response_model=StepResponse)
-    def step_endpoint(req: StepRequest) -> StepResponse:
+    def _execute_step(
+        req: StepRequest,
+        *,
+        prior_play_strategist_calls: int = 0,
+    ) -> tuple[StepResponse, int]:
         try:
             state, prev_voids, dummy_seen = reconstruct_step_state(req)
         except ValueError as exc:
@@ -1975,17 +2093,20 @@ def create_app(
                 if (req.prior_strategy is not None and req.prior_strategy.phase == phase)
                 else None
             )
-            return StepResponse(
-                action_id=chosen_action,
-                action_label=action_label(chosen_action),
-                seat=req.seat,
-                phase=phase,
-                strategy=baseline_strategy,
-                telemetry={
-                    "strategist_calls": 0,
-                    "evaluator_calls": 0,
-                    "forced_moves": 1 if len(state.legal_actions()) == 1 else 0,
-                },
+            return (
+                StepResponse(
+                    action_id=chosen_action,
+                    action_label=action_label(chosen_action),
+                    seat=req.seat,
+                    phase=phase,
+                    strategy=baseline_strategy,
+                    telemetry={
+                        "strategist_calls": 0,
+                        "evaluator_calls": 0,
+                        "forced_moves": 1 if len(state.legal_actions()) == 1 else 0,
+                    },
+                ),
+                prior_play_strategist_calls,
             )
 
         default_prof, default_worlds, default_sys = get_runtime_config()
@@ -2030,6 +2151,7 @@ def create_app(
             ),
             convention_card=active_card,
             opponent_convention_card=opponent_card,
+            max_play_replans=resolved_max_play_replans,
             scoring_mode=req.scoring_mode,
             fast_auction=get_fast_auction(),
         )
@@ -2038,6 +2160,7 @@ def create_app(
             agent.strategy_history = [req.prior_strategy]
             agent._prev_voids = prev_voids
             agent._dummy_seen = dummy_seen
+            agent._play_strategist_calls = max(0, int(prior_play_strategist_calls))
 
         try:
             chosen_action = agent.step(state)
@@ -2048,18 +2171,26 @@ def create_app(
                 detail=f"Upstream model evaluation error: {exc}",
             ) from exc
 
-        return StepResponse(
-            action_id=chosen_action,
-            action_label=action_label(chosen_action),
-            seat=req.seat,
-            phase=phase,
-            strategy=agent.strategy,
-            telemetry={
-                "strategist_calls": agent.strategist_calls,
-                "evaluator_calls": agent.evaluator_calls,
-                "forced_moves": agent.forced_moves,
-            },
+        return (
+            StepResponse(
+                action_id=chosen_action,
+                action_label=action_label(chosen_action),
+                seat=req.seat,
+                phase=phase,
+                strategy=agent.strategy,
+                telemetry={
+                    "strategist_calls": agent.strategist_calls,
+                    "evaluator_calls": agent.evaluator_calls,
+                    "forced_moves": agent.forced_moves,
+                },
+            ),
+            agent._play_strategist_calls,
         )
+
+    @app.post("/v1/step", response_model=StepResponse)
+    def step_endpoint(req: StepRequest) -> StepResponse:
+        step_resp, _ = _execute_step(req)
+        return step_resp
 
     @app.post("/v1/match", response_model=MatchResponse)
     def match_endpoint(req: MatchRequest) -> MatchResponse:
@@ -2296,6 +2427,7 @@ def create_app(
             else:
                 seat_cache_key: tuple[Any, ...] | None = None
                 cached_prior_strategy: StrategyState | None = None
+                cached_play_calls = 0
                 if expected_phase == "play" and sorted_dummy is not None:
                     seat_cache_key = (
                         rel_seat,
@@ -2309,8 +2441,9 @@ def create_app(
                         prof_key,
                     )
                     with seat_strategy_lock:
-                        cached_prior_strategy = seat_strategy_cache.get(seat_cache_key)
-                        if cached_prior_strategy is not None:
+                        cached_entry = seat_strategy_cache.get(seat_cache_key)
+                        if cached_entry is not None:
+                            cached_prior_strategy, cached_play_calls = cached_entry
                             seat_strategy_cache.move_to_end(seat_cache_key)
 
                 det_seed_payload = repr(
@@ -2332,10 +2465,16 @@ def create_app(
                     seed=det_seed,
                     bot="tenace",
                 )
-                step_resp = step_endpoint(req_obj)
+                step_resp, updated_play_calls = _execute_step(
+                    req_obj,
+                    prior_play_strategist_calls=cached_play_calls,
+                )
                 if seat_cache_key is not None and step_resp.strategy is not None:
                     with seat_strategy_lock:
-                        seat_strategy_cache[seat_cache_key] = step_resp.strategy
+                        seat_strategy_cache[seat_cache_key] = (
+                            step_resp.strategy,
+                            updated_play_calls,
+                        )
                         seat_strategy_cache.move_to_end(seat_cache_key)
                         while len(seat_strategy_cache) > max_seat_strategies:
                             seat_strategy_cache.popitem(last=False)
