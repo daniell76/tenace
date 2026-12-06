@@ -1,20 +1,165 @@
 """PEFT/TRL QLoRA fine-tuning entrypoint for per-bidding-system open-weight adapters.
 
-Designed to run inside Vertex AI Custom Training (1x L4 / A100) using GCS FUSE
-paths (`/gcs/<bucket>/...`) or explicit `gs://...` URIs.
+Supports both text-only causal LMs and multimodal checkpoints (such as Gemma 4 E4B/26B)
+using template-exact completion-only loss, fast parallel GCS model downloads, optional
+Secret Manager HF token resolution, and automated before/after validation evaluation.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 
+_DEFAULT_LINEAR_PROJECTIONS: tuple[str, ...] = (
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj",
+)
+_SPECIAL_TAG_RE = re.compile(r"<\|?[^<>|]+\|?>")
+_CONTRACT_CALL_RE = re.compile(r"^([1-7])(C|D|H|S|NT|N)$")
 
-def _download_if_gcs(uri_or_path: str, local_target: Path) -> Path:
+
+def build_prompt_completion_pair(
+    messages: Sequence[dict[str, Any]],
+    tokenizer: Any,
+) -> dict[str, str]:
+    """Split a chat message list into exact `(prompt, completion)` using the model's template."""
+    if len(messages) < 2 or messages[-1].get("role") != "assistant":
+        raise ValueError("Expected at least 2 messages ending with role='assistant'")
+
+    prefix_msgs = list(messages[:-1])
+    full_msgs = list(messages)
+
+    def _render(msgs: list[dict[str, Any]], *, add_gen: bool) -> str:
+        try:
+            return str(
+                tokenizer.apply_chat_template(
+                    msgs,
+                    tokenize=False,
+                    add_generation_prompt=add_gen,
+                    enable_thinking=False,
+                )
+            )
+        except TypeError:
+            return str(
+                tokenizer.apply_chat_template(
+                    msgs,
+                    tokenize=False,
+                    add_generation_prompt=add_gen,
+                )
+            )
+
+    prompt = _render(prefix_msgs, add_gen=True)
+    full = _render(full_msgs, add_gen=False)
+    if full.startswith(prompt):
+        completion = full[len(prompt) :]
+    else:
+        completion = f"{str(messages[-1].get('content', '')).strip()}\n"
+    return {"prompt": prompt, "completion": completion}
+
+
+def resolve_lora_target_modules(module_names: Iterable[str]) -> str | list[str]:
+    """Target only text decoder projections on multimodal checkpoints (e.g. Gemma 4)."""
+    names = list(module_names)
+    has_language_model = any("language_model" in name for name in names)
+    if has_language_model:
+        proj_group = "|".join(_DEFAULT_LINEAR_PROJECTIONS)
+        return rf".*language_model.*\.({proj_group})$"
+    return list(_DEFAULT_LINEAR_PROJECTIONS)
+
+
+def normalize_predicted_bid(raw_text: str) -> str | None:
+    """Normalize a raw model generation into a canonical bridge call or `None` if invalid."""
+    if not isinstance(raw_text, str):
+        return None
+    cleaned = _SPECIAL_TAG_RE.sub(" ", raw_text).strip()
+    if not cleaned:
+        return None
+    first_tok = cleaned.split()[0].strip(".,!?;:\"'`()[]{}").upper()
+    if not first_tok:
+        return None
+    if first_tok in ("PASS", "P", "--"):
+        return "Pass"
+    if first_tok in ("X", "DBL", "DOUBLE"):
+        return "Dbl"
+    if first_tok in ("XX", "RDBL", "REDOUBLE"):
+        return "RDbl"
+    m = _CONTRACT_CALL_RE.match(first_tok)
+    if m is not None:
+        lvl, denom = m.group(1), m.group(2)
+        return f"{lvl}{'NT' if denom in ('N', 'NT') else denom}"
+    return None
+
+
+def compute_eval_metrics(
+    raw_predictions: Sequence[str],
+    targets: Sequence[str],
+) -> dict[str, Any]:
+    """Compute exact-match, constructive non-Pass accuracy, and syntax validity rate."""
+    if len(raw_predictions) != len(targets):
+        raise ValueError("raw_predictions and targets must have equal length")
+    total = len(targets)
+    if total == 0:
+        return {
+            "total": 0,
+            "exact_match": 0.0,
+            "valid_call_rate": 0.0,
+            "non_pass_total": 0,
+            "non_pass_exact_match": 0.0,
+            "pass_total": 0,
+            "pass_exact_match": 0.0,
+        }
+
+    exact = 0
+    valid = 0
+    non_pass_total = 0
+    non_pass_exact = 0
+    pass_total = 0
+    pass_exact = 0
+
+    for raw_pred, target in zip(raw_predictions, targets, strict=True):
+        norm_pred = normalize_predicted_bid(raw_pred)
+        norm_tgt = normalize_predicted_bid(target) or target.strip()
+        if norm_pred is not None:
+            valid += 1
+        is_hit = norm_pred == norm_tgt
+        if is_hit:
+            exact += 1
+        if norm_tgt == "Pass":
+            pass_total += 1
+            if is_hit:
+                pass_exact += 1
+        else:
+            non_pass_total += 1
+            if is_hit:
+                non_pass_exact += 1
+
+    return {
+        "total": total,
+        "exact_match": round(exact / total, 4),
+        "valid_call_rate": round(valid / total, 4),
+        "non_pass_total": non_pass_total,
+        "non_pass_exact_match": (
+            round(non_pass_exact / non_pass_total, 4) if non_pass_total > 0 else 0.0
+        ),
+        "pass_total": pass_total,
+        "pass_exact_match": (
+            round(pass_exact / pass_total, 4) if pass_total > 0 else 0.0
+        ),
+    }
+
+
+def _download_if_gcs_file(uri_or_path: str, local_target: Path) -> Path:
     if not uri_or_path.startswith("gs://"):
         return Path(uri_or_path)
     from google.cloud import storage
@@ -24,6 +169,34 @@ def _download_if_gcs(uri_or_path: str, local_target: Path) -> Path:
     local_target.parent.mkdir(parents=True, exist_ok=True)
     client.bucket(bucket_name).blob(blob_name).download_to_filename(str(local_target))
     return local_target
+
+
+def _download_gcs_model_dir(gcs_uri: str, local_dir: Path) -> Path:
+    from google.cloud import storage
+
+    bucket_name, prefix = gcs_uri[5:].split("/", 1)
+    prefix = prefix.rstrip("/") + "/"
+    client = storage.Client()
+    blobs = [
+        b
+        for b in client.list_blobs(bucket_name, prefix=prefix)
+        if not b.name.endswith("/")
+    ]
+    if not blobs:
+        raise FileNotFoundError(f"No model files found under {gcs_uri}")
+
+    local_dir.mkdir(parents=True, exist_ok=True)
+
+    def _fetch(blob: Any) -> None:
+        rel = blob.name[len(prefix) :]
+        dest = local_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.exists() or dest.stat().st_size != blob.size:
+            blob.download_to_filename(str(dest))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(_fetch, blobs))
+    return local_dir
 
 
 def _upload_dir_to_gcs(local_dir: Path, gcs_uri: str) -> None:
@@ -41,32 +214,203 @@ def _upload_dir_to_gcs(local_dir: Path, gcs_uri: str) -> None:
             bucket.blob(f"{prefix}/{rel}").upload_from_filename(str(file_path))
 
 
+def _resolve_hf_token(secret_resource: str | None) -> str | None:
+    env_tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if env_tok and env_tok.strip():
+        return env_tok.strip()
+    if not secret_resource:
+        return None
+    from google.cloud import secretmanager
+
+    client = secretmanager.SecretManagerServiceClient()
+    resp = client.access_secret_version(request={"name": secret_resource})
+    return resp.payload.data.decode("utf-8").strip()
+
+
+def _load_model_for_lora(
+    model_source: str,
+    *,
+    hf_token: str | None,
+    quant_cfg: Any,
+    attn_implementation: str,
+) -> Any:
+    import torch
+    import transformers
+
+    common_kwargs: dict[str, Any] = {
+        "quantization_config": quant_cfg,
+        "device_map": "auto",
+        "attn_implementation": attn_implementation,
+    }
+    if hf_token and not Path(model_source).exists():
+        common_kwargs["token"] = hf_token
+
+    loader_names = (
+        "AutoModelForCausalLM",
+        "AutoModelForMultimodalLM",
+        "AutoModelForImageTextToText",
+    )
+    last_exc: Exception | None = None
+    for cls_name in loader_names:
+        loader_cls = getattr(transformers, cls_name, None)
+        if loader_cls is None:
+            continue
+        for dtype_key in ("dtype", "torch_dtype"):
+            try:
+                return loader_cls.from_pretrained(
+                    model_source,
+                    **common_kwargs,
+                    **{dtype_key: torch.bfloat16},
+                )
+            except TypeError:
+                continue
+            except ValueError as exc:
+                last_exc = exc
+                break
+    assert last_exc is not None
+    raise last_exc
+
+
+def _evaluate_bidding_accuracy(
+    model: Any,
+    tokenizer: Any,
+    rows: Sequence[dict[str, Any]],
+    *,
+    batch_size: int = 32,
+    max_samples: int | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    import torch
+
+    subset = list(rows[:max_samples]) if max_samples is not None else list(rows)
+    if not subset:
+        return compute_eval_metrics([], []), []
+
+    orig_padding_side = tokenizer.padding_side
+    orig_use_cache = getattr(model.config, "use_cache", True)
+    tokenizer.padding_side = "left"
+    model.config.use_cache = True
+    model.eval()
+
+    raw_preds: list[str] = []
+    targets: list[str] = []
+    records: list[dict[str, Any]] = []
+
+    try:
+        with torch.inference_mode():
+            for start in range(0, len(subset), batch_size):
+                batch = subset[start : start + batch_size]
+                prompts = [row["prompt"] for row in batch]
+                enc = tokenizer(
+                    prompts,
+                    return_tensors="pt",
+                    padding=True,
+                    truncation=True,
+                    max_length=256,
+                )
+                device = next(model.parameters()).device
+                enc = {k: v.to(device) for k, v in enc.items()}
+                input_len = enc["input_ids"].shape[1]
+                out_ids = model.generate(
+                    **enc,
+                    max_new_tokens=8,
+                    do_sample=False,
+                    pad_token_id=tokenizer.pad_token_id,
+                )
+                gen_ids = out_ids[:, input_len:]
+                decoded = tokenizer.batch_decode(gen_ids, skip_special_tokens=True)
+                for row, pred_txt in zip(batch, decoded, strict=True):
+                    tgt = row["target_call"]
+                    raw_preds.append(pred_txt)
+                    targets.append(tgt)
+                    norm_pred = normalize_predicted_bid(pred_txt)
+                    records.append(
+                        {
+                            "prompt": row["raw_user_prompt"],
+                            "target": tgt,
+                            "raw_prediction": pred_txt.strip(),
+                            "prediction": norm_pred,
+                            "correct": norm_pred == tgt,
+                            "board_id": row.get("board_id", ""),
+                            "seat": row.get("seat", ""),
+                        }
+                    )
+    finally:
+        tokenizer.padding_side = orig_padding_side
+        model.config.use_cache = orig_use_cache
+
+    return compute_eval_metrics(raw_preds, targets), records
+
+
+def _load_jsonl_rows(path: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                rows.append(json.loads(line))
+    return rows
+
+
 def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
     import torch
-    from datasets import load_dataset
-    from peft import LoraConfig
-    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+    from datasets import Dataset
+    from peft import LoraConfig, prepare_model_for_kbit_training
+    from transformers import AutoTokenizer, BitsAndBytesConfig
     from trl import SFTConfig, SFTTrainer
 
     work_dir = Path(args.output_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    train_path = _download_if_gcs(args.train_jsonl, work_dir / "data" / "train.jsonl")
+    train_path = _download_if_gcs_file(args.train_jsonl, work_dir / "data" / "train.jsonl")
     val_path = (
-        _download_if_gcs(args.val_jsonl, work_dir / "data" / "val.jsonl")
+        _download_if_gcs_file(args.val_jsonl, work_dir / "data" / "val.jsonl")
         if args.val_jsonl
         else None
     )
 
-    data_files: dict[str, str] = {"train": str(train_path)}
-    if val_path is not None:
-        data_files["validation"] = str(val_path)
-    dataset = load_dataset("json", data_files=data_files)
+    hf_token = _resolve_hf_token(args.hf_token_secret)
+    if args.base_model.startswith("gs://"):
+        print(f"Downloading base model from {args.base_model} ...", flush=True)
+        model_source = str(_download_gcs_model_dir(args.base_model, work_dir / "base_model"))
+    else:
+        model_source = args.base_model
 
-    hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-    tokenizer = AutoTokenizer.from_pretrained(args.base_model, token=hf_token)
+    tok_kwargs: dict[str, Any] = {}
+    if hf_token and not Path(model_source).exists():
+        tok_kwargs["token"] = hf_token
+    tokenizer = AutoTokenizer.from_pretrained(model_source, **tok_kwargs)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "right"
+
+    def _prepare_rows(path: Path) -> list[dict[str, Any]]:
+        prepared: list[dict[str, Any]] = []
+        for rec in _load_jsonl_rows(path):
+            msgs = rec["messages"]
+            pair = build_prompt_completion_pair(msgs, tokenizer)
+            prepared.append(
+                {
+                    "prompt": pair["prompt"],
+                    "completion": pair["completion"],
+                    "target_call": str(msgs[-1]["content"]).strip(),
+                    "raw_user_prompt": str(msgs[-2]["content"]).strip(),
+                    "board_id": str(rec.get("board_id", "")),
+                    "seat": str(rec.get("seat", "")),
+                }
+            )
+        return prepared
+
+    train_rows = _prepare_rows(train_path)
+    val_rows = _prepare_rows(val_path) if val_path is not None else []
+    train_ds = Dataset.from_list(
+        [{"prompt": r["prompt"], "completion": r["completion"]} for r in train_rows]
+    )
+    val_ds = (
+        Dataset.from_list(
+            [{"prompt": r["prompt"], "completion": r["completion"]} for r in val_rows]
+        )
+        if val_rows
+        else None
+    )
 
     quant_cfg = None
     if args.load_in_4bit:
@@ -75,17 +419,43 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
             bnb_4bit_quant_type="nf4",
             bnb_4bit_use_double_quant=True,
             bnb_4bit_compute_dtype=torch.bfloat16,
+            llm_int8_skip_modules=[
+                "vision_tower",
+                "audio_tower",
+                "multi_modal_projector",
+                "lm_head",
+            ],
         )
 
-    model = AutoModelForCausalLM.from_pretrained(
-        args.base_model,
-        token=hf_token,
-        quantization_config=quant_cfg,
-        torch_dtype=torch.bfloat16,
-        device_map="auto",
+    print(f"Loading model {model_source} (4bit={args.load_in_4bit}) ...", flush=True)
+    model = _load_model_for_lora(
+        model_source,
+        hf_token=hf_token,
+        quant_cfg=quant_cfg,
         attn_implementation=args.attn_implementation,
     )
+
+    baseline_metrics: dict[str, Any] = {}
+    if val_rows and args.baseline_eval_samples > 0:
+        print(
+            f"Running zero-shot baseline eval on {min(len(val_rows), args.baseline_eval_samples)} val turns ...",
+            flush=True,
+        )
+        baseline_metrics, _ = _evaluate_bidding_accuracy(
+            model,
+            tokenizer,
+            val_rows,
+            batch_size=args.eval_batch_size,
+            max_samples=args.baseline_eval_samples,
+        )
+        print(f"BASELINE_EVAL: {json.dumps(baseline_metrics)}", flush=True)
+
     model.config.use_cache = False
+    if args.load_in_4bit:
+        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+
+    target_modules = resolve_lora_target_modules(name for name, _ in model.named_modules())
+    print(f"LoRA target_modules={target_modules}", flush=True)
 
     peft_config = LoraConfig(
         r=args.lora_r,
@@ -93,15 +463,7 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
         lora_dropout=args.lora_dropout,
         bias="none",
         task_type="CAUSAL_LM",
-        target_modules=[
-            "q_proj",
-            "k_proj",
-            "v_proj",
-            "o_proj",
-            "gate_proj",
-            "up_proj",
-            "down_proj",
-        ],
+        target_modules=target_modules,
     )
 
     adapter_dir = work_dir / f"adapter_{args.system_id}"
@@ -114,12 +476,14 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
         learning_rate=args.lr,
         lr_scheduler_type="cosine",
         warmup_ratio=0.05,
+        optim="paged_adamw_8bit" if args.load_in_4bit else "adamw_torch",
         bf16=True,
+        gradient_checkpointing=True,
         logging_steps=25,
-        eval_strategy="epoch" if "validation" in dataset else "no",
+        eval_strategy="epoch" if val_ds is not None else "no",
         save_strategy="epoch",
         max_length=args.max_seq_len,
-        assistant_only_loss=True,
+        completion_only_loss=True,
         report_to="none",
         seed=args.seed,
     )
@@ -127,33 +491,57 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
     trainer = SFTTrainer(
         model=model,
         args=sft_config,
-        train_dataset=dataset["train"],
-        eval_dataset=dataset.get("validation"),
+        train_dataset=train_ds,
+        eval_dataset=val_ds,
         processing_class=tokenizer,
         peft_config=peft_config,
     )
     train_result = trainer.train()
-    eval_metrics = trainer.evaluate() if "validation" in dataset else {}
+    eval_loss_metrics = trainer.evaluate() if val_ds is not None else {}
 
+    adapter_dir.mkdir(parents=True, exist_ok=True)
     trainer.model.save_pretrained(str(adapter_dir))
     tokenizer.save_pretrained(str(adapter_dir))
+
+    post_eval_metrics: dict[str, Any] = {}
+    if val_rows:
+        print(
+            f"Running post-LoRA exact-match eval on all {len(val_rows)} val turns ...",
+            flush=True,
+        )
+        post_eval_metrics, pred_records = _evaluate_bidding_accuracy(
+            trainer.model,
+            tokenizer,
+            val_rows,
+            batch_size=args.eval_batch_size,
+        )
+        print(f"POST_LORA_EVAL: {json.dumps(post_eval_metrics)}", flush=True)
+        with (adapter_dir / "eval_predictions.jsonl").open("w", encoding="utf-8") as fh:
+            for rec in pred_records:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     meta = {
         "system_id": args.system_id,
         "base_model": args.base_model,
+        "target_modules": target_modules,
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
         "epochs": args.epochs,
-        "train_examples": len(dataset["train"]),
-        "val_examples": len(dataset["validation"]) if "validation" in dataset else 0,
+        "train_examples": len(train_rows),
+        "val_examples": len(val_rows),
         "train_loss": float(train_result.training_loss),
-        "eval_metrics": {k: float(v) for k, v in eval_metrics.items() if isinstance(v, (int, float))},
+        "eval_loss_metrics": {
+            k: float(v) for k, v in eval_loss_metrics.items() if isinstance(v, (int, float))
+        },
+        "baseline_eval": baseline_metrics,
+        "post_lora_eval": post_eval_metrics,
     }
     (adapter_dir / "tenace_lora_meta.json").write_text(
         json.dumps(meta, indent=2) + "\n", encoding="utf-8"
     )
 
     if args.gcs_output_uri:
+        print(f"Uploading adapter & eval artifacts to {args.gcs_output_uri} ...", flush=True)
         _upload_dir_to_gcs(adapter_dir, args.gcs_output_uri)
     return meta
 
@@ -164,8 +552,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--base-model",
-        default="google/gemma-3-4b-it",
-        help="HuggingFace model ID or local/GCS path.",
+        default="gs://vertex-model-garden-public-us/gemma4/gemma-4-E4B-it",
+        help="HuggingFace model ID, local dir, or gs:// model directory URI.",
     )
     parser.add_argument("--system-id", default="21gf_gib", help="Bidding system adapter slug.")
     parser.add_argument("--train-jsonl", required=True, help="Local path or gs:// URI.")
@@ -176,12 +564,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional gs://<bucket>/adapters/<system_id>/<run> upload destination.",
     )
+    parser.add_argument(
+        "--hf-token-secret",
+        default=None,
+        help="Optional GCP Secret Manager version resource name for HF token.",
+    )
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--epochs", type=float, default=3.0)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--grad-accum", type=int, default=2)
+    parser.add_argument("--eval-batch-size", type=int, default=32)
+    parser.add_argument("--baseline-eval-samples", type=int, default=128)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--max-seq-len", type=int, default=256)
     parser.add_argument("--load-in-4bit", action="store_true", default=True)
@@ -194,7 +589,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     meta = train_lora_adapter(args)
-    print(json.dumps(meta, indent=2))
+    print(json.dumps(meta, indent=2), flush=True)
     return 0
 
 
