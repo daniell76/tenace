@@ -933,20 +933,27 @@
     });
   }
 
-  function renderSideDummyStrip(seatName, cards, hcp) {
-    $("side-dummy-title").textContent = `Dummy · ${seatName.charAt(0) + seatName.slice(1).toLowerCase()}`;
-    $("side-dummy-hcp").textContent = hcp != null ? `${hcp} HCP` : "";
-    const container = $("side-dummy-suits");
+  function renderSideDummyColumn(seatName, cards, hcp) {
+    const prefix = seatName === "WEST" ? "west" : "east";
+    $(`${prefix}-dummy-hcp`).textContent = hcp != null ? `${hcp} HCP` : "";
+    const container = $(`${prefix}-dummy-cards`);
+    const sorted = sortHandCards(cards || [], prefs.fourColor);
+    const overlapPx = sorted.length >= 12 ? -3 : sorted.length >= 9 ? -1 : 2;
     container.innerHTML = "";
-    const groups = groupCardsBySuit(cards);
-    for (const s of ["S", "H", "D", "C"]) {
-      const meta = SUIT_META[s];
-      const ranks = groups[s].length ? groups[s].map((c) => c.displayRank).join(" ") : "—";
-      const row = document.createElement("div");
-      row.className = "suit-inline-row";
-      row.innerHTML = `<span class="${meta.cls}">${meta.symbol}</span><span class="suit-inline-ranks">${escapeHtml(ranks)}</span>`;
-      container.appendChild(row);
-    }
+
+    let prevSuit = null;
+    sorted.forEach((cardLabel, idx) => {
+      const p = parseCard(cardLabel);
+      const tile = document.createElement("div");
+      const groupCls = idx === 0 ? "" : p.suit === prevSuit ? " is-same-suit" : " is-new-suit";
+      tile.className = `side-dummy-tile ${p.cls}${groupCls}`;
+      tile.style.setProperty("--sd-overlap", `${overlapPx}px`);
+      tile.style.zIndex = String(idx + 2);
+      tile.setAttribute("aria-label", `${p.displayRank} of ${SUIT_META[p.suit]?.name || p.suit}`);
+      tile.innerHTML = `<span class="sd-suit">${p.symbol}</span><span class="sd-rank">${escapeHtml(p.displayRank)}</span>`;
+      container.appendChild(tile);
+      prevSuit = p.suit;
+    });
   }
 
   function renderAuctionCells(container, dealer, calls) {
@@ -1000,11 +1007,14 @@
       return;
     }
 
-    // Vulnerability badge
+    // Vulnerability badge & compass indicators
     const vulEl = $("hud-vul-badge");
     vulEl.classList.toggle("ns-vul", tableState.ns_vulnerable);
     vulEl.classList.toggle("ew-vul", tableState.ew_vulnerable);
     $("south-compass-badge").classList.toggle("is-vul", tableState.ns_vulnerable);
+    $("north-compass-badge").classList.toggle("is-vul", tableState.ns_vulnerable);
+    $("west-compass-badge").classList.toggle("is-vul", tableState.ew_vulnerable);
+    $("east-compass-badge").classList.toggle("is-vul", tableState.ew_vulnerable);
 
     // Contract & Tricks HUD
     if (tableState.phase === "auction") {
@@ -1063,21 +1073,34 @@
       !displayedCompletedTrick;
     const legalSet = new Set((tableState.legal_actions || []).map((a) => a.label));
 
-    // North / Dummy Zone logic (handles all 4 declarer cases cleanly!)
+    // True Compass-Positioned Dummy Display (handles all 4 declarer cases naturally!)
+    // - North Dummy (South declares) -> Top interactive jumbo card fan
+    // - West Dummy (East declares)   -> Left (West) Xinrui vertical card column
+    // - East Dummy (West declares)   -> Right (East) Xinrui vertical card column
+    // - South Dummy (North declares) -> Bottom South hand (marked Dummy)
     const contract = tableState.contract;
     const dummySeat = contract?.dummy || null;
     const dummyCards = dummySeat && tableState.hands ? tableState.hands[dummySeat] : null;
     const dummyVisible = tableState.phase === "play" && Array.isArray(dummyCards);
 
     const northPill = $("north-pill-bar");
-    const sideDummyStrip = $("side-dummy-strip");
     const northDummyRack = $("north-dummy-rack");
+    const westBox = $("west-seat-box");
+    const eastBox = $("east-seat-box");
+    const westPill = $("west-pill");
+    const eastPill = $("east-pill");
+    const westDummyCol = $("west-dummy-col");
+    const eastDummyCol = $("east-dummy-col");
+    const centerArena = $("center-arena");
 
-    if (dummyVisible && dummySeat === "NORTH") {
-      northPill.classList.add("hidden");
-      sideDummyStrip.classList.add("hidden");
-      northDummyRack.classList.remove("hidden");
+    const showNorthDummy = dummyVisible && dummySeat === "NORTH";
+    const showWestDummy = dummyVisible && dummySeat === "WEST";
+    const showEastDummy = dummyVisible && dummySeat === "EAST";
 
+    // North Zone: ONLY shows North's pill or North's own Dummy rack
+    northPill.classList.toggle("hidden", showNorthDummy);
+    northDummyRack.classList.toggle("hidden", !showNorthDummy);
+    if (showNorthDummy) {
       const humanPlaysDummy = isHumanTurn && tableState.acting_hand === "NORTH";
       $("dummy-rack-title").textContent = "N · Dummy";
       $("dummy-rack-hcp").textContent =
@@ -1089,15 +1112,7 @@
         legalSet,
         isDummy: true,
       });
-    } else if (dummyVisible && (dummySeat === "WEST" || dummySeat === "EAST")) {
-      northPill.classList.add("hidden");
-      northDummyRack.classList.add("hidden");
-      sideDummyStrip.classList.remove("hidden");
-      renderSideDummyStrip(dummySeat, dummyCards, tableState.hand_hcp?.[dummySeat]);
     } else {
-      sideDummyStrip.classList.add("hidden");
-      northDummyRack.classList.add("hidden");
-      northPill.classList.remove("hidden");
       $("north-role-label").textContent =
         contract?.declarer === "NORTH"
           ? "Declarer"
@@ -1105,6 +1120,40 @@
           ? "Dummy"
           : "Partner";
     }
+
+    // West Zone (Left): expands to West Dummy column ONLY when West is Dummy
+    westBox.classList.toggle("is-dummy-active", showWestDummy);
+    westPill.classList.toggle("hidden", showWestDummy);
+    westDummyCol.classList.toggle("hidden", !showWestDummy);
+    $("west-decl-tag").classList.toggle(
+      "hidden",
+      !(tableState.phase === "play" && contract?.declarer === "WEST")
+    );
+    if (showWestDummy) {
+      renderSideDummyColumn("WEST", dummyCards, tableState.hand_hcp?.WEST);
+    }
+
+    // East Zone (Right): expands to East Dummy column ONLY when East is Dummy
+    eastBox.classList.toggle("is-dummy-active", showEastDummy);
+    eastPill.classList.toggle("hidden", showEastDummy);
+    eastDummyCol.classList.toggle("hidden", !showEastDummy);
+    $("east-decl-tag").classList.toggle(
+      "hidden",
+      !(tableState.phase === "play" && contract?.declarer === "EAST")
+    );
+    if (showEastDummy) {
+      renderSideDummyColumn("EAST", dummyCards, tableState.hand_hcp?.EAST);
+    }
+
+    westDummyCol.classList.toggle(
+      "is-thinking",
+      showWestDummy && Boolean(botThinkingSeat) && tableState.acting_hand === "WEST"
+    );
+    eastDummyCol.classList.toggle(
+      "is-thinking",
+      showEastDummy && Boolean(botThinkingSeat) && tableState.acting_hand === "EAST"
+    );
+    centerArena.classList.toggle("has-side-dummy", showWestDummy || showEastDummy);
 
     // Center Stage: Auction vs Play
     $("auction-stage").classList.toggle("hidden", !isAuction);

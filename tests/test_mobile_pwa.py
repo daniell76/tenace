@@ -143,3 +143,16 @@ def test_seat_api_only_mode_still_blocks_mobile_and_invite_keeps_seat_api_workin
     assert play_client.post(
         "/v1/table/par", json={"tournament_seed": 42, "board_number": 1}
     ).status_code == 401
+
+
+def test_mobile_html_renders_east_west_dummy_in_compass_side_boxes() -> None:
+    client = TestClient(_make_mock_app())
+    r = client.get("/mobile")
+    assert r.status_code == 200
+    html = r.text
+    assert 'id="west-dummy-col"' in html
+    assert 'id="east-dummy-col"' in html
+    assert 'id="side-dummy-strip"' not in html
+    # Confirm west-dummy-col is inside west-seat-box and east-dummy-col is inside east-seat-box
+    assert html.index('id="west-seat-box"') < html.index('id="west-dummy-col"') < html.index('id="center-stage"')
+    assert html.index('id="east-seat-box"') < html.index('id="east-dummy-col"')

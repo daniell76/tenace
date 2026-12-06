@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/tenace-icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/tenace-icon-180.png" />
-  <link rel="stylesheet" href="/static/mobile.css?v=0.7.2" />
+  <link rel="stylesheet" href="/static/mobile.css?v=0.7.3" />
 </head>
 <body class="four-color">
   <!-- ============================================================
@@ -162,24 +162,15 @@
 
     <!-- North / Top Dummy Zone -->
     <section id="north-zone" class="north-zone">
-      <!-- Compact North Pill (default during auction / when N is not interactive dummy) -->
+      <!-- Compact North Pill (default during auction / whenever North is not interactive dummy) -->
       <div id="north-pill-bar" class="seat-pill seat-north">
-        <span class="seat-compass">N</span>
+        <span id="north-compass-badge" class="seat-compass">N</span>
         <span id="north-role-label" class="seat-role">Partner</span>
         <span id="north-card-count" class="seat-count">13</span>
         <span id="north-status-chip" class="seat-bid-chip hidden"></span>
       </div>
 
-      <!-- Readable 4-Suit Dummy Strip (used when West or East is Dummy on portrait phones) -->
-      <div id="side-dummy-strip" class="side-dummy-strip hidden" aria-label="Dummy hand">
-        <div class="side-dummy-header">
-          <span id="side-dummy-title">Dummy</span>
-          <span id="side-dummy-hcp" class="hcp-pill"></span>
-        </div>
-        <div id="side-dummy-suits" class="side-dummy-suits"></div>
-      </div>
-
-      <!-- Interactive Jumbo Dummy Card Rack (used when North is Dummy, especially when South declares!) -->
+      <!-- Interactive Jumbo Dummy Card Rack (used ONLY when North is Dummy, e.g. South declares!) -->
       <div id="north-dummy-rack" class="dummy-rack hidden" aria-label="North dummy cards">
         <div class="dummy-rack-header">
           <span id="dummy-rack-title">N · Dummy</span>
@@ -190,15 +181,23 @@
       </div>
     </section>
 
-    <!-- Center Felt Arena: West Pill | Live Auction OR 4-Compass Trick Square | East Pill -->
+    <!-- Center Felt Arena: West (Pill or Dummy Col) | Live Auction OR 4-Compass Trick Square | East (Pill or Dummy Col) -->
     <section id="center-arena" class="center-arena">
-      <!-- West Seat Pill -->
+      <!-- West Seat Box (Left) -->
       <div id="west-seat-box" class="side-seat side-west">
-        <div class="seat-pill seat-vertical">
-          <span class="seat-compass">W</span>
+        <div id="west-pill" class="seat-pill seat-vertical">
+          <span id="west-compass-badge" class="seat-compass">W</span>
           <span id="west-card-count" class="seat-count">13</span>
+          <span id="west-decl-tag" class="seat-decl-tag hidden">Decl</span>
         </div>
         <div id="west-bid-bubble" class="bid-bubble hidden"></div>
+        <div id="west-dummy-col" class="side-dummy-col hidden" aria-label="West dummy hand">
+          <div class="side-dummy-head">
+            <span class="side-dummy-seat">W·Dum</span>
+            <span id="west-dummy-hcp" class="side-dummy-hcp"></span>
+          </div>
+          <div id="west-dummy-cards" class="side-dummy-stack"></div>
+        </div>
       </div>
 
       <!-- Center Stage -->
@@ -228,13 +227,21 @@
         </div>
       </div>
 
-      <!-- East Seat Pill -->
+      <!-- East Seat Box (Right) -->
       <div id="east-seat-box" class="side-seat side-east">
-        <div class="seat-pill seat-vertical">
-          <span class="seat-compass">E</span>
+        <div id="east-pill" class="seat-pill seat-vertical">
+          <span id="east-compass-badge" class="seat-compass">E</span>
           <span id="east-card-count" class="seat-count">13</span>
+          <span id="east-decl-tag" class="seat-decl-tag hidden">Decl</span>
         </div>
         <div id="east-bid-bubble" class="bid-bubble hidden"></div>
+        <div id="east-dummy-col" class="side-dummy-col hidden" aria-label="East dummy hand">
+          <div class="side-dummy-head">
+            <span class="side-dummy-seat">E·Dum</span>
+            <span id="east-dummy-hcp" class="side-dummy-hcp"></span>
+          </div>
+          <div id="east-dummy-cards" class="side-dummy-stack"></div>
+        </div>
       </div>
     </section>
 
@@ -437,6 +444,6 @@
   <!-- Subtle Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/mobile.js?v=0.7.2"></script>
+  <script src="/static/mobile.js?v=0.7.3"></script>
 </body>
 </html>
