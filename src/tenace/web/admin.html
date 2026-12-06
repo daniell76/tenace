@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b3123" />
+  <title>Tenace Admin — Live Model Config</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icons/tenace-icon.svg" />
+  <style>
+    :root {
+      --bg-top: #14523a;
+      --bg-bot: #072016;
+      --card: #0e3123;
+      --card-inner: rgba(5, 20, 14, 0.62);
+      --border: rgba(235, 214, 168, 0.22);
+      --gold: #e7be66;
+      --gold-bright: #f5d88e;
+      --ink: #f6f3ea;
+      --muted: #b4cbbd;
+      --dim: #7f9e8c;
+      --ok: #7ae5a6;
+      --err: #ff9a9a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      color: var(--ink);
+      background: radial-gradient(ellipse at 50% 0%, var(--bg-top) 0%, var(--bg-bot) 75%);
+      padding: calc(16px + env(safe-area-inset-top, 0px)) 14px calc(24px + env(safe-area-inset-bottom, 0px));
+    }
+    .wrap { max-width: 560px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 38px; height: 38px; border-radius: 10px; }
+    .brand h1 { margin: 0; font-size: 20px; font-family: Georgia, serif; }
+    .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .nav-link {
+      text-decoration: none;
+      color: var(--gold-bright);
+      font-size: 13px;
+      font-weight: 700;
+      padding: 7px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(255,255,255,0.06);
+      white-space: nowrap;
+    }
+    .card {
+      background: linear-gradient(180deg, rgba(16, 52, 37, 0.96) 0%, rgba(10, 35, 25, 0.98) 100%);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px;
+      box-shadow: 0 14px 36px rgba(0,0,0,0.38);
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--gold-bright);
+    }
+    .live-banner {
+      background: var(--card-inner);
+      border: 1px solid rgba(231, 190, 102, 0.34);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--ink);
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .stat-tile {
+      background: var(--card-inner);
+      border: 1px solid rgba(235, 214, 168, 0.14);
+      border-radius: 10px;
+      padding: 8px;
+      text-align: center;
+    }
+    .stat-tile span { display: block; font-size: 10px; text-transform: uppercase; color: var(--dim); }
+    .stat-tile strong { display: block; margin-top: 2px; font-size: 15px; font-family: ui-monospace, monospace; color: var(--gold-bright); }
+
+    .preset-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+    .preset-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      text-align: left;
+      padding: 11px 13px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card-inner);
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .preset-btn:hover { border-color: var(--gold); }
+    .preset-btn.is-active {
+      border-color: var(--gold-bright);
+      background: rgba(231, 190, 102, 0.16);
+    }
+    .preset-title { display: block; font-size: 14px; font-weight: 800; }
+    .preset-desc { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .preset-tag {
+      flex: 0 0 auto;
+      font-size: 11px;
+      font-weight: 800;
+      font-family: ui-monospace, monospace;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(231, 190, 102, 0.18);
+      color: var(--gold-bright);
+    }
+
+    .field { margin-bottom: 12px; }
+    .field:last-child { margin-bottom: 0; }
+    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    label.lbl {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    input[type="text"], input[type="password"], input[type="number"], select {
+      width: 100%;
+      height: 42px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(235, 214, 168, 0.28);
+      background: rgba(5, 20, 14, 0.78);
+      color: var(--ink);
+      font-size: 14px;
+      font-family: inherit;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--card-inner);
+      border: 1px solid rgba(235, 214, 168, 0.16);
+      cursor: pointer;
+    }
+    .toggle-row strong { display: block; font-size: 14px; }
+    .toggle-row span { display: block; font-size: 12px; color: var(--dim); }
+    .toggle-row input { width: 20px; height: 20px; accent-color: var(--gold); }
+    .remember-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .btn-primary {
+      width: 100%;
+      min-height: 48px;
+      border: none;
+      border-radius: 12px;
+      background: linear-gradient(180deg, #f3d485 0%, #d5a13e 100%);
+      color: #122119;
+      font-size: 15px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .btn-mini {
+      border: 1px solid var(--border);
+      background: rgba(255,255,255,0.07);
+      color: var(--ink);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .status-msg {
+      margin-top: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      min-height: 20px;
+    }
+    .status-ok { color: var(--ok); }
+    .status-err { color: var(--err); }
+    .note {
+      margin: 10px 0 0;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--dim);
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/static/icons/tenace-icon.svg" alt="Tenace" />
+        <div>
+          <h1>Tenace Admin</h1>
+          <p>Live Runtime Model &amp; Speed Control</p>
+        </div>
+      </div>
+      <a href="/mobile" class="nav-link">← Mobile Table</a>
+    </header>
+
+    <!-- Active Live Status -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Live Server Status</h2>
+        <button id="refresh-btn" type="button" class="btn-mini">Refresh ↻</button>
+      </div>
+      <div id="live-summary" class="live-banner">Loading active config…</div>
+      <div class="stats-grid">
+        <div class="stat-tile"><span>L1 Calls</span><strong id="stat-l1">-</strong></div>
+        <div class="stat-tile"><span>L2 Calls</span><strong id="stat-l2">-</strong></div>
+        <div class="stat-tile"><span>Est. Spend</span><strong id="stat-usd">-</strong></div>
+      </div>
+    </section>
+
+    <!-- Admin Token -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Admin Token</h2>
+        <span id="auth-state" style="font-size:12px;color:var(--muted);">Checking…</span>
+      </div>
+      <div class="field">
+        <input id="admin-token-input" type="password" placeholder="Enter TENACE_ADMIN_TOKEN" autocomplete="current-password" />
+        <label class="remember-row">
+          <input id="remember-token-cb" type="checkbox" />
+          <span>Remember admin token on this device</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- 1-Tap Presets -->
+    <section class="card">
+      <div class="card-head">
+        <h2>1-Tap Speed / Strength Presets</h2>
+      </div>
+      <div id="presets-container" class="preset-grid"></div>
+    </section>
+
+    <!-- Custom Controls -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Custom Configuration</h2>
+      </div>
+
+      <div class="field">
+        <label class="lbl" for="strat-model">Layer-1 Strategist Model</label>
+        <select id="strat-model">
+          <option value="gemini-3.8-flash">gemini-3.8-flash (Fastest Flash)</option>
+          <option value="gemini-4-hydrogen">gemini-4-hydrogen (Gemini 4 Flash-tier)</option>
+          <option value="gemini-4-neon">gemini-4-neon (Gemini 4 Pro-tier)</option>
+          <option value="gemini-4-carbon">gemini-4-carbon (Gemini 4 Heavy)</option>
+        </select>
+      </div>
+
+      <div class="field field-row">
+        <div>
+          <label class="lbl" for="strat-thinking">Thinking Level</label>
+          <select id="strat-thinking">
+            <option value="LOW">LOW</option>
+            <option value="MEDIUM">MEDIUM</option>
+            <option value="HIGH">HIGH</option>
+            <option value="default">Model Default</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl" for="dds-worlds">DDS Worlds</label>
+          <select id="dds-worlds">
+            <option value="8">8 (Faster)</option>
+            <option value="16">16 (Default)</option>
+            <option value="24">24 (Stronger)</option>
+            <option value="32">32 (Deep)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field field-row">
+        <div>
+          <label class="lbl" for="eval-model">Layer-2 Evaluator</label>
+          <select id="eval-model">
+            <option value="gemini-decision-exp">gemini-decision-exp</option>
+            <option value="gemini-decision-1">gemini-decision-1</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl" for="default-system">Default System</label>
+          <select id="default-system">
+            <option value="ccba">ccba</option>
+            <option value="21gf_gib">21gf_gib</option>
+            <option value="sayc">sayc</option>
+            <option value="precision">precision</option>
+            <option value="21gf">21gf</option>
+            <option value="acol">acol</option>
+            <option value="polish_club">polish_club</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="toggle-row">
+          <div>
+            <strong>Fast Auction Mode</strong>
+            <span>0-LLM flat-bust Pass + skip redundant L2 when L1 gives a single bid</span>
+          </div>
+          <input id="fast-auction-cb" type="checkbox" checked />
+        </label>
+      </div>
+
+      <button id="apply-btn" type="button" class="btn-primary">Apply Live Changes</button>
+      <div id="status-msg" class="status-msg" role="status" aria-live="polite"></div>
+      <p class="note">
+        Changes take effect immediately with zero redeploy for all active games on this Cloud Run instance.
+        If the service scales to zero while idle, it restarts with its Cloud Run env defaults.
+      </p>
+    </section>
+  </main>
+
+  <script>
+    "use strict";
+    (() => {
+      const TOKEN_LOCAL_KEY = "tenace_admin_token_v1";
+      const TOKEN_SESSION_KEY = "tenace_admin_token_sess_v1";
+
+      const PRESETS = [
+        {
+          id: "fast",
+          title: "Fast Mobile",
+          desc: "gemini-3.8-flash @ LOW · Fast Auction ON · 0 thinking tokens",
+          tag: "~2.6s",
+          patch: { strategist_model: "gemini-3.8-flash", strategist_thinking_level: "LOW", fast_auction: true, dds_worlds: 16 },
+        },
+        {
+          id: "balanced",
+          title: "Balanced (Recommended)",
+          desc: "gemini-3.8-flash @ MEDIUM · Fast Auction ON · ~310 thinking tokens",
+          tag: "~3.9s",
+          patch: { strategist_model: "gemini-3.8-flash", strategist_thinking_level: "MEDIUM", fast_auction: true, dds_worlds: 16 },
+        },
+        {
+          id: "deep-flash",
+          title: "Deep Flash",
+          desc: "gemini-3.8-flash @ HIGH · Fast Auction ON · ~700 thinking tokens",
+          tag: "~6.7s",
+          patch: { strategist_model: "gemini-3.8-flash", strategist_thinking_level: "HIGH", fast_auction: true, dds_worlds: 16 },
+        },
+        {
+          id: "hydrogen",
+          title: "Gemini 4 Hydrogen",
+          desc: "gemini-4-hydrogen @ LOW · Fast Auction ON · Gemini 4 reasoning",
+          tag: "~18s",
+          patch: { strategist_model: "gemini-4-hydrogen", strategist_thinking_level: "LOW", fast_auction: true, dds_worlds: 16 },
+        },
+        {
+          id: "tournament",
+          title: "Tournament Max (Neon)",
+          desc: "gemini-4-neon @ LOW · Full L1 + L2 Auction · Maximum strength",
+          tag: "~22s+",
+          patch: { strategist_model: "gemini-4-neon", strategist_thinking_level: "LOW", fast_auction: false, dds_worlds: 16 },
+        },
+      ];
+
+      const $ = (id) => document.getElementById(id);
+      let currentConfig = null;
+
+      function loadToken() {
+        const savedLocal = localStorage.getItem(TOKEN_LOCAL_KEY);
+        const savedSess = sessionStorage.getItem(TOKEN_SESSION_KEY);
+        if (savedLocal) {
+          $("admin-token-input").value = savedLocal;
+          $("remember-token-cb").checked = true;
+        } else if (savedSess) {
+          $("admin-token-input").value = savedSess;
+        }
+      }
+
+      function persistToken() {
+        const val = $("admin-token-input").value.trim();
+        if ($("remember-token-cb").checked && val) {
+          localStorage.setItem(TOKEN_LOCAL_KEY, val);
+          sessionStorage.removeItem(TOKEN_SESSION_KEY);
+        } else {
+          localStorage.removeItem(TOKEN_LOCAL_KEY);
+          if (val) sessionStorage.setItem(TOKEN_SESSION_KEY, val);
+          else sessionStorage.removeItem(TOKEN_SESSION_KEY);
+        }
+      }
+
+      function setStatus(text, isError = false) {
+        const el = $("status-msg");
+        el.textContent = text;
+        el.className = `status-msg ${isError ? "status-err" : "status-ok"}`;
+      }
+
+      function ensureOption(selectEl, value) {
+        if (!value) return;
+        const exists = Array.from(selectEl.options).some((o) => o.value === value);
+        if (!exists) {
+          const opt = document.createElement("option");
+          opt.value = value;
+          opt.textContent = value;
+          selectEl.appendChild(opt);
+        }
+        selectEl.value = value;
+      }
+
+      function renderPresets() {
+        const container = $("presets-container");
+        container.innerHTML = "";
+        const prof = currentConfig?.profile || {};
+        for (const p of PRESETS) {
+          const active =
+            prof.strategist_model === p.patch.strategist_model &&
+            (prof.strategist_thinking_level || "default") === p.patch.strategist_thinking_level &&
+            Boolean(currentConfig?.fast_auction) === Boolean(p.patch.fast_auction);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `preset-btn${active ? " is-active" : ""}`;
+          btn.innerHTML = `
+            <div>
+              <span class="preset-title">${p.title}</span>
+              <span class="preset-desc">${p.desc}</span>
+            </div>
+            <span class="preset-tag">${p.tag}</span>
+          `;
+          btn.addEventListener("click", () => applyPatch(p.patch, `Applied preset: ${p.title}`));
+          container.appendChild(btn);
+        }
+      }
+
+      function syncForm(cfg) {
+        currentConfig = cfg;
+        const prof = cfg.profile || {};
+        $("auth-state").textContent = cfg.admin_auth_required ? "Token required for updates" : "Open (local dev)";
+        $("live-summary").innerHTML =
+          `Profile: <strong>${cfg.default_profile}</strong><br/>` +
+          `Fast Auction: <strong>${cfg.fast_auction ? "ON" : "OFF"}</strong> · ` +
+          `DDS Worlds: <strong>${cfg.dds_worlds}</strong> · ` +
+          `System: <strong>${cfg.default_system}</strong>`;
+
+        ensureOption($("strat-model"), prof.strategist_model);
+        ensureOption($("strat-thinking"), prof.strategist_thinking_level || "default");
+        ensureOption($("eval-model"), prof.evaluator_model || "gemini-decision-exp");
+        ensureOption($("dds-worlds"), String(cfg.dds_worlds));
+        ensureOption($("default-system"), cfg.default_system);
+        $("fast-auction-cb").checked = Boolean(cfg.fast_auction);
+        renderPresets();
+      }
+
+      async function refreshAll() {
+        try {
+          const [cfgRes, healthRes] = await Promise.all([
+            fetch("/v1/admin/config"),
+            fetch("/health"),
+          ]);
+          if (cfgRes.ok) {
+            syncForm(await cfgRes.json());
+          }
+          if (healthRes.ok) {
+            const h = await healthRes.json();
+            const u = h.usage_since_start || {};
+            $("stat-l1").textContent = String(u.l1_calls ?? 0);
+            $("stat-l2").textContent = String(u.l2_calls ?? 0);
+            $("stat-usd").textContent = `$${Number(u.estimated_usd ?? 0).toFixed(3)}`;
+          }
+        } catch (err) {
+          setStatus(`Could not load status: ${err.message}`, true);
+        }
+      }
+
+      async function applyPatch(payload, okMsg = "Live config updated!") {
+        persistToken();
+        const token = $("admin-token-input").value.trim();
+        const headers = { "Content-Type": "application/json" };
+        if (token) headers["X-Admin-Token"] = token;
+
+        setStatus("Applying…", false);
+        try {
+          const res = await fetch("/v1/admin/config", {
+            method: "PATCH",
+            headers,
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = data.detail || data.error || `HTTP ${res.status}`;
+            setStatus(res.status === 403 ? "Invalid or missing Admin Token." : msg, true);
+            return;
+          }
+          syncForm(data);
+          setStatus(okMsg, false);
+        } catch (err) {
+          setStatus(`Request failed: ${err.message}`, true);
+        }
+      }
+
+      $("apply-btn").addEventListener("click", () => {
+        applyPatch({
+          strategist_model: $("strat-model").value,
+          strategist_thinking_level: $("strat-thinking").value,
+          evaluator_model: $("eval-model").value,
+          dds_worlds: Number($("dds-worlds").value),
+          default_system: $("default-system").value,
+          fast_auction: $("fast-auction-cb").checked,
+        });
+      });
+
+      $("refresh-btn").addEventListener("click", refreshAll);
+      $("remember-token-cb").addEventListener("change", persistToken);
+
+      loadToken();
+      refreshAll();
+    })();
+  </script>
+</body>
+</html>

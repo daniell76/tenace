@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/tenace-icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/tenace-icon-180.png" />
-  <link rel="stylesheet" href="/static/mobile.css?v=0.7.1" />
+  <link rel="stylesheet" href="/static/mobile.css?v=0.7.2" />
 </head>
 <body class="four-color">
   <!-- ============================================================
@@ -244,6 +244,12 @@
       <button id="cancel-select-btn" type="button" class="confirm-cancel" aria-label="Cancel selection">✕</button>
     </div>
 
+    <!-- Persistent Board-Complete Action Bar (visible on table whenever board is finished) -->
+    <div id="terminal-action-bar" class="terminal-action-bar hidden" role="region" aria-label="Board complete actions">
+      <button id="term-reopen-result-btn" type="button" class="btn-subtle">Board Result</button>
+      <button id="term-next-board-btn" type="button" class="btn-gold">Next Board →</button>
+    </div>
+
     <!-- Slide-Up Xinrui Bidding Pad (shown during Auction on South's turn) -->
     <section id="bidding-pad" class="bidding-pad hidden" aria-label="Bidding box">
       <div class="bidding-levels" id="bidding-levels-grid">
@@ -350,6 +356,7 @@
       </div>
 
       <div class="modal-footer modal-footer-row">
+        <button id="sc-next-board-btn" type="button" class="btn-primary hidden" style="grid-column: 1 / -1;">Next Board →</button>
         <button id="sc-copy-wechat-btn" type="button" class="btn-gold">Copy for WeChat</button>
         <button id="sc-new-match-btn" type="button" class="btn-subtle">New Match</button>
       </div>
@@ -430,6 +437,6 @@
   <!-- Subtle Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/mobile.js?v=0.7.1"></script>
+  <script src="/static/mobile.js?v=0.7.2"></script>
 </body>
 </html>

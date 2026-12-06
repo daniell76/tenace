@@ -1198,6 +1198,18 @@
       confirmBar.classList.add("hidden");
     }
 
+    // Persistent Terminal Action Bar (so closing Board Result modal never traps player!)
+    const termBar = $("terminal-action-bar");
+    if (tableState.phase === "terminal") {
+      termBar.classList.remove("hidden");
+      const isLast = match.currentBoard >= match.totalBoards;
+      $("term-next-board-btn").textContent = isLast
+        ? "Final Scorecard"
+        : `Next Board (B${match.currentBoard + 1}/${match.totalBoards}) →`;
+    } else {
+      termBar.classList.add("hidden");
+    }
+
     // South Zone (Always-visible Big Xinrui Card Fan)
     const southCards = tableState.hands?.SOUTH || [];
     const southHcp = tableState.hand_hcp?.SOUTH;
@@ -1452,6 +1464,15 @@
       }
       tbody.appendChild(tr);
     }
+    const scNextBtn = $("sc-next-board-btn");
+    const canAdvance =
+      tableState &&
+      tableState.phase === "terminal" &&
+      match.currentBoard < match.totalBoards;
+    scNextBtn.classList.toggle("hidden", !canAdvance);
+    if (canAdvance) {
+      scNextBtn.textContent = `Next Board (B${match.currentBoard + 1}/${match.totalBoards}) →`;
+    }
     $("scorecard-modal").classList.remove("hidden");
   }
 
@@ -1626,9 +1647,22 @@
       }
     });
 
-    // Board Result Modal controls
+    // Board Result Modal & Persistent Terminal Bar controls
     $("res-close-btn").addEventListener("click", closeAllModals);
     $("res-next-btn").addEventListener("click", advanceToNextBoard);
+    $("term-next-board-btn").addEventListener("click", advanceToNextBoard);
+    $("term-reopen-result-btn").addEventListener("click", () => {
+      if (!match) return;
+      const existing = (match.results || []).find(
+        (r) => r.boardNumber === match.currentBoard
+      );
+      if (existing) {
+        openBoardResultModal(existing);
+      } else if (tableState && tableState.phase === "terminal") {
+        handleBoardTerminal(activeRunToken);
+      }
+    });
+    $("sc-next-board-btn").addEventListener("click", advanceToNextBoard);
     document.querySelectorAll("[data-res-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchResultTab(btn.dataset.resTab));
     });

@@ -36,9 +36,9 @@ __all__ = [
 _CARD_TOKEN_RE = re.compile(r"\b([CDHS]):([2-9TJQKA])\b", flags=re.IGNORECASE)
 
 _CONTRACT_BID_CMD_RE = re.compile(
-    r"^(?:bid|open|respond(?:\s+with)?|rebid|overcall|raise(?:\s+to)?|jump(?:\s+to)?|"
+    r"^(?:(?:bid|open|respond(?:\s+with)?|rebid|overcall|raise(?:\s+to)?|jump(?:\s+to)?|"
     r"cuebid|invite(?:\s+with)?|accept(?:\s+to)?|sign\s+off(?:\s+in)?|"
-    r"complete(?:\s+the\s+transfer\s+to)?)\s+([1-7](?:NT|[CDHS]))\b",
+    r"complete(?:\s+the\s+transfer\s+to)?)\s+)?([1-7](?:NT|[CDHS]))\b",
     flags=re.IGNORECASE,
 )
 _LEADING_RDBL_RE = re.compile(r"^(?:bid\s+)?(?:XX|redouble|rdbl)\b", flags=re.IGNORECASE)

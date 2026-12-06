@@ -1247,6 +1247,7 @@ def _is_invite_exempt_path(path: str) -> bool:
     return path in (
         "/",
         "/mobile",
+        "/admin",
         "/manifest.webmanifest",
         "/sw.js",
         "/health",
@@ -1416,6 +1417,7 @@ class AdminConfigResponse(BaseModel):
     default_profile: str
     dds_worlds: int
     default_system: str
+    fast_auction: bool = False
     profile: dict[str, Any]
     admin_auth_required: bool
 
@@ -1435,6 +1437,7 @@ class AdminConfigUpdateRequest(BaseModel):
     decisions_violation_threshold: float | None = None
     dds_worlds: int | None = Field(default=None, ge=1, le=256)
     default_system: StrictStr | None = None
+    fast_auction: StrictBool | None = None
 
     @field_validator("strategist_thinking_level", "evaluator_thinking_level", mode="before")
     @classmethod
@@ -1560,6 +1563,7 @@ def create_app(
         "profile": initial_profile,
         "dds_worlds": initial_dds_worlds,
         "default_system": initial_default_system,
+        "fast_auction": resolved_fast_auction,
     }
 
     def get_runtime_config() -> tuple[ModelProfile, int, str]:
@@ -1569,6 +1573,10 @@ def create_app(
                 runtime_config["dds_worlds"],
                 runtime_config["default_system"],
             )
+
+    def get_fast_auction() -> bool:
+        with config_lock:
+            return bool(runtime_config["fast_auction"])
 
     client_cache_lock = threading.Lock()
     client_cache: OrderedDict[
@@ -1698,6 +1706,14 @@ def create_app(
             headers={"Cache-Control": "no-cache"},
         )
 
+    @app.get("/admin", include_in_schema=False)
+    async def admin_page() -> FileResponse:
+        return FileResponse(
+            WEB_DIR / "admin.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
     @app.get("/manifest.webmanifest", include_in_schema=False)
     async def web_manifest() -> FileResponse:
         return FileResponse(
@@ -1806,6 +1822,7 @@ def create_app(
             default_profile=active_profile.short_label(),
             dds_worlds=active_dds_worlds,
             default_system=active_system,
+            fast_auction=get_fast_auction(),
             profile=active_profile.model_dump(mode="json"),
             admin_auth_required=bool(resolved_admin_token),
         )
@@ -1859,14 +1876,22 @@ def create_app(
             else:
                 next_system = current_system
 
+            next_fast_auction = (
+                bool(req.fast_auction)
+                if ("fast_auction" in fields_set and req.fast_auction is not None)
+                else bool(runtime_config["fast_auction"])
+            )
+
             runtime_config["profile"] = next_profile
             runtime_config["dds_worlds"] = next_dds_worlds
             runtime_config["default_system"] = next_system
+            runtime_config["fast_auction"] = next_fast_auction
 
         return AdminConfigResponse(
             default_profile=next_profile.short_label(),
             dds_worlds=next_dds_worlds,
             default_system=next_system,
+            fast_auction=next_fast_auction,
             profile=next_profile.model_dump(mode="json"),
             admin_auth_required=bool(resolved_admin_token),
         )
@@ -2006,7 +2031,7 @@ def create_app(
             convention_card=active_card,
             opponent_convention_card=opponent_card,
             scoring_mode=req.scoring_mode,
-            fast_auction=resolved_fast_auction,
+            fast_auction=get_fast_auction(),
         )
         if req.prior_strategy is not None:
             agent.strategy = req.prior_strategy

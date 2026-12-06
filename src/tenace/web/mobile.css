@@ -995,6 +995,15 @@ input[type="password"]:focus,
   cursor: pointer;
 }
 
+.terminal-action-bar {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: 1fr 1.5fr;
+  gap: 8px;
+  padding: 6px 12px 6px;
+  z-index: 44;
+}
+
 /* ==========================================================================
    Xinrui Slide-Up Bidding Box (Compact 7x5 Grid + Pass/X/XX Bar)
    ========================================================================== */
