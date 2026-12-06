@@ -33,6 +33,7 @@ BASE_MODEL="${BASE_MODEL:-gs://vertex-model-garden-public-us/gemma4/gemma-4-E4B-
 MACHINE_TYPE="${MACHINE_TYPE:-g2-standard-8}"
 ACCELERATOR_TYPE="${ACCELERATOR_TYPE:-NVIDIA_L4}"
 EPOCHS="${EPOCHS:-3}"
+ATTN_IMPLEMENTATION="${ATTN_IMPLEMENTATION:-eager}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 RUN_TAG="$(date -u +%Y%m%d-%H%M%S)"
 IMAGE_URI="${AR_REPO}/tenace-lora-trainer:${IMAGE_TAG}"
@@ -56,6 +57,7 @@ ARGS=(
   "--train-jsonl=gs://${GCS_BUCKET}/datasets/${SYSTEM_ID}/train.jsonl"
   "--val-jsonl=gs://${GCS_BUCKET}/datasets/${SYSTEM_ID}/val.jsonl"
   "--epochs=${EPOCHS}"
+  "--attn-implementation=${ATTN_IMPLEMENTATION}"
   "--gcs-output-uri=${GCS_OUT}"
 )
 

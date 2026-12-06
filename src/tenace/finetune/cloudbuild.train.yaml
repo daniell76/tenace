@@ -1,11 +1,16 @@
 steps:
   - name: "gcr.io/cloud-builders/docker"
+    entrypoint: "bash"
     args:
-      - "build"
-      - "-f"
-      - "src/tenace/finetune/Dockerfile.train"
-      - "-t"
-      - "${_IMAGE_URI}"
-      - "."
+      - "-c"
+      - |
+        if [[ -n "${_CACHE_FROM}" ]]; then
+          docker pull "${_CACHE_FROM}" || true
+          docker build --cache-from "${_CACHE_FROM}" -f src/tenace/finetune/Dockerfile.train -t "${_IMAGE_URI}" .
+        else
+          docker build -f src/tenace/finetune/Dockerfile.train -t "${_IMAGE_URI}" .
+        fi
+substitutions:
+  _CACHE_FROM: ""
 images:
   - "${_IMAGE_URI}"

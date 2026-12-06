@@ -78,6 +78,27 @@ def resolve_lora_target_modules(module_names: Iterable[str]) -> str | list[str]:
     return list(_DEFAULT_LINEAR_PROJECTIONS)
 
 
+def prepare_base_model_for_bf16_lora(model: Any) -> Any:
+    """Prepare a quantized/bf16 base model for LoRA without fp32 embedding upcast.
+
+    PEFT's `prepare_model_for_kbit_training` casts every non-4bit parameter to fp32,
+    which doubles Gemma 4's giant Per-Layer Embedding table (~5.25 GiB -> 10.5 GiB)
+    and OOMs a 24 GiB L4. Keeping frozen base weights in native bf16 saves >10 GiB
+    with zero loss of stability on Ada/Ampere GPUs.
+    """
+    if hasattr(model, "config"):
+        model.config.use_cache = False
+    for param in model.parameters():
+        param.requires_grad = False
+    if hasattr(model, "gradient_checkpointing_enable"):
+        model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs={"use_reentrant": False}
+        )
+    if hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
+    return model
+
+
 def normalize_predicted_bid(raw_text: str) -> str | None:
     """Normalize a raw model generation into a canonical bridge call or `None` if invalid."""
     if not isinstance(raw_text, str):
@@ -351,9 +372,10 @@ def _load_jsonl_rows(path: Path) -> list[dict[str, Any]]:
 
 
 def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from datasets import Dataset
-    from peft import LoraConfig, prepare_model_for_kbit_training
+    from peft import LoraConfig
     from transformers import AutoTokenizer, BitsAndBytesConfig
     from trl import SFTConfig, SFTTrainer
 
@@ -441,7 +463,7 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
             f"Running zero-shot baseline eval on {min(len(val_rows), args.baseline_eval_samples)} val turns ...",
             flush=True,
         )
-        baseline_metrics, _ = _evaluate_bidding_accuracy(
+        baseline_metrics, baseline_preds = _evaluate_bidding_accuracy(
             model,
             tokenizer,
             val_rows,
@@ -449,10 +471,14 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
             max_samples=args.baseline_eval_samples,
         )
         print(f"BASELINE_EVAL: {json.dumps(baseline_metrics)}", flush=True)
+        print(
+            f"BASELINE_SAMPLES: {json.dumps(baseline_preds[:5], ensure_ascii=False)}",
+            flush=True,
+        )
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
-    model.config.use_cache = False
-    if args.load_in_4bit:
-        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    model = prepare_base_model_for_bf16_lora(model)
 
     target_modules = resolve_lora_target_modules(name for name, _ in model.named_modules())
     print(f"LoRA target_modules={target_modules}", flush=True)
@@ -479,6 +505,7 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
         optim="paged_adamw_8bit" if args.load_in_4bit else "adamw_torch",
         bf16=True,
         gradient_checkpointing=True,
+        gradient_checkpointing_kwargs={"use_reentrant": False},
         logging_steps=25,
         eval_strategy="epoch" if val_ds is not None else "no",
         save_strategy="epoch",
@@ -516,6 +543,10 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
             batch_size=args.eval_batch_size,
         )
         print(f"POST_LORA_EVAL: {json.dumps(post_eval_metrics)}", flush=True)
+        print(
+            f"POST_LORA_SAMPLES: {json.dumps(pred_records[:5], ensure_ascii=False)}",
+            flush=True,
+        )
         with (adapter_dir / "eval_predictions.jsonl").open("w", encoding="utf-8") as fh:
             for rec in pred_records:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -581,7 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-seq-len", type=int, default=256)
     parser.add_argument("--load-in-4bit", action="store_true", default=True)
     parser.add_argument("--no-4bit", dest="load_in_4bit", action="store_false")
-    parser.add_argument("--attn-implementation", default="sdpa")
+    parser.add_argument("--attn-implementation", default="eager")
     parser.add_argument("--seed", type=int, default=42)
     return parser
 

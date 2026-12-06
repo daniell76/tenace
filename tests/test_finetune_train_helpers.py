@@ -6,6 +6,7 @@ from tenace.finetune.train_lora import (
     build_prompt_completion_pair,
     compute_eval_metrics,
     normalize_predicted_bid,
+    prepare_base_model_for_bf16_lora,
     resolve_lora_target_modules,
 )
 
@@ -82,3 +83,40 @@ def test_normalize_predicted_bid_and_compute_eval_metrics() -> None:
     assert metrics["valid_call_rate"] == 0.75
     assert metrics["non_pass_total"] == 3
     assert round(metrics["non_pass_exact_match"], 4) == round(1 / 3, 4)
+
+
+def test_prepare_base_model_for_bf16_lora_freezes_without_fp32_upcast() -> None:
+    class _FakeParam:
+        def __init__(self, dtype: str) -> None:
+            self.dtype = dtype
+            self.requires_grad = True
+            self.upcast_called = False
+
+        def to(self, *_args: Any, **_kwargs: Any) -> _FakeParam:
+            self.upcast_called = True
+            return self
+
+    class _FakeModel:
+        def __init__(self) -> None:
+            self._params = [_FakeParam("bfloat16"), _FakeParam("uint8")]
+            self.input_grads_enabled = False
+            self.gc_enabled = False
+            self.config = type("Cfg", (), {"use_cache": True})()
+
+        def parameters(self) -> list[_FakeParam]:
+            return self._params
+
+        def enable_input_require_grads(self) -> None:
+            self.input_grads_enabled = True
+
+        def gradient_checkpointing_enable(self, **kwargs: Any) -> None:
+            del kwargs
+            self.gc_enabled = True
+
+    m = _FakeModel()
+    prepare_base_model_for_bf16_lora(m)
+    assert m.config.use_cache is False
+    assert all(not p.requires_grad for p in m.parameters())
+    assert all(not p.upcast_called for p in m.parameters())
+    assert m.input_grads_enabled is True
+    assert m.gc_enabled is True
