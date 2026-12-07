@@ -25,6 +25,7 @@ _TAG_RE = re.compile(r'^\[([A-Za-z0-9_]+)\s+"(.*)"\]\s*$')
 _COMMENT_RE = re.compile(r"\{[^}]*\}")
 _NOTE_MARKER_RE = re.compile(r"=\d+=")
 _CONTRACT_BID_RE = re.compile(r"^([1-7])(C|D|H|S|NT|N)$")
+_HCP_VALUES: dict[str, int] = {"A": 4, "K": 3, "Q": 2, "J": 1}
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,23 @@ def _parse_deal_hands(deal_tag: str) -> dict[str, str]:
     }
 
 
+def _hand_symbolic_features(hand_pbn: str) -> tuple[int, str, str]:
+    """Compute exact (hcp, 'S-H-D-C', 'S(n):... H(n):... D(n):... C(n):...') from PBN hand."""
+    suits = hand_pbn.strip().upper().split(".")
+    if len(suits) != 4:
+        raise ValueError(f"Expected 4 dot-separated suits in PBN hand, got {hand_pbn!r}")
+    s_cards, h_cards, d_cards, c_cards = suits
+    hcp = sum(_HCP_VALUES.get(ch, 0) for suit in suits for ch in suit)
+    shape = f"{len(s_cards)}-{len(h_cards)}-{len(d_cards)}-{len(c_cards)}"
+    labeled = (
+        f"S({len(s_cards)}):{s_cards or '-'} "
+        f"H({len(h_cards)}):{h_cards or '-'} "
+        f"D({len(d_cards)}):{d_cards or '-'} "
+        f"C({len(c_cards)}):{c_cards or '-'}"
+    )
+    return hcp, shape, labeled
+
+
 def format_compact_auction_prompt(
     *,
     system_id: str,
@@ -115,8 +133,9 @@ def format_compact_auction_prompt(
     seat: str,
     hand_pbn: str,
     auction_calls: Sequence[tuple[str, str]],
+    prompt_version: str = "v1",
 ) -> str:
-    """Format a compact (~90-120 token) deterministic auction prompt for LoRA training/serving."""
+    """Format a compact deterministic auction prompt (`v1` raw PBN or `v2` symbolic features)."""
     if ns_vulnerable and ew_vulnerable:
         vul_str = "Both"
     elif ns_vulnerable:
@@ -126,8 +145,9 @@ def format_compact_auction_prompt(
     else:
         vul_str = "None"
 
+    seat_norm = _normalize_seat(seat)
     dealer_letter = _normalize_seat(dealer)[0]
-    seat_letter = _normalize_seat(seat)[0]
+    seat_letter = seat_norm[0]
     score_norm = _normalize_scoring(scoring_mode)
     if auction_calls:
         auct_str = " ".join(
@@ -136,11 +156,31 @@ def format_compact_auction_prompt(
     else:
         auct_str = "(opening)"
 
-    return (
-        f"SYS:{system_id.strip()} | VUL:{vul_str} | SCORE:{score_norm} | "
-        f"DLR:{dealer_letter} | SEAT:{seat_letter} | HAND:{hand_pbn.strip().upper()} | "
-        f"AUCT:{auct_str}"
-    )
+    if prompt_version == "v1":
+        return (
+            f"SYS:{system_id.strip()} | VUL:{vul_str} | SCORE:{score_norm} | "
+            f"DLR:{dealer_letter} | SEAT:{seat_letter} | HAND:{hand_pbn.strip().upper()} | "
+            f"AUCT:{auct_str}"
+        )
+    if prompt_version == "v2":
+        hcp, shape, labeled_hand = _hand_symbolic_features(hand_pbn)
+        partner_seat = _SEAT_ORDER[(_SEAT_ORDER.index(seat_norm) + 2) % 4]
+        last_non_pass = "NONE"
+        partner_last = "NONE"
+        for s_raw, call in auction_calls:
+            s_norm = _normalize_seat(s_raw)
+            if call != "Pass":
+                last_non_pass = call
+            if s_norm == partner_seat:
+                if call != "Pass" or partner_last == "NONE":
+                    partner_last = call
+        return (
+            f"SYS:{system_id.strip()} | VUL:{vul_str} | SCORE:{score_norm} | "
+            f"DLR:{dealer_letter} | SEAT:{seat_letter} | HCP:{hcp} | SHAPE:{shape} | "
+            f"HAND:{labeled_hand} | LAST:{last_non_pass} | PRT:{partner_last} | "
+            f"AUCT:{auct_str}"
+        )
+    raise ValueError(f"Unsupported prompt_version: {prompt_version!r}")
 
 
 def _player_matches_filter(
@@ -166,6 +206,7 @@ def _emit_board_examples(
     include_players: Sequence[str] | None,
     exclude_players: Sequence[str] | None,
     fallback_board_idx: int,
+    prompt_version: str = "v1",
 ) -> list[BiddingExample]:
     deal_raw = tags.get("Deal", "").strip()
     if not deal_raw or not auction_tokens:
@@ -214,7 +255,13 @@ def _emit_board_examples(
     for step_idx, target_call in enumerate(calls):
         seat = _SEAT_ORDER[(dealer_idx + step_idx) % 4]
         player_name = players_by_seat.get(seat, "")
-        if _player_matches_filter(player_name, include_players, exclude_players):
+        seat_hand = hands[seat]
+        if (
+            seat_hand != "-"
+            and seat_hand.count(".") == 3
+            and len(seat_hand.replace(".", "")) == 13
+            and _player_matches_filter(player_name, include_players, exclude_players)
+        ):
             prompt = format_compact_auction_prompt(
                 system_id=system_id,
                 scoring_mode=scoring_mode,
@@ -222,8 +269,9 @@ def _emit_board_examples(
                 ns_vulnerable=ns_vul,
                 ew_vulnerable=ew_vul,
                 seat=seat,
-                hand_pbn=hands[seat],
+                hand_pbn=seat_hand,
                 auction_calls=history,
+                prompt_version=prompt_version,
             )
             examples.append(
                 BiddingExample(
@@ -247,6 +295,7 @@ def extract_pbn_bidding_examples(
     system_id: str = "21gf_gib",
     include_players: Sequence[str] | None = None,
     exclude_players: Sequence[str] | None = None,
+    prompt_version: str = "v1",
 ) -> list[BiddingExample]:
     """Extract per-turn supervised bidding examples from a PBN 2.1 file."""
     path = Path(pbn_path)
@@ -271,6 +320,7 @@ def extract_pbn_bidding_examples(
                     include_players=include_players,
                     exclude_players=exclude_players,
                     fallback_board_idx=board_counter,
+                    prompt_version=prompt_version,
                 )
             )
         if current_tags:
@@ -319,6 +369,37 @@ def extract_pbn_bidding_examples(
 
     _flush_board()
     return examples
+
+
+def rebalance_examples(
+    examples: Sequence[BiddingExample],
+    *,
+    max_pass_ratio: float = 0.38,
+    max_total: int | None = None,
+    seed: int = 42,
+) -> list[BiddingExample]:
+    """Cap `Pass` dominance (and optionally total rows) for constructive-bid LoRA training."""
+    if not (0.0 <= max_pass_ratio < 1.0):
+        raise ValueError(f"max_pass_ratio must be in [0.0, 1.0), got {max_pass_ratio!r}")
+
+    rng = random.Random(seed)
+    non_pass = [ex for ex in examples if ex.target_call != "Pass"]
+    passes = [ex for ex in examples if ex.target_call == "Pass"]
+    rng.shuffle(non_pass)
+    rng.shuffle(passes)
+
+    if max_total is not None and max_total > 0:
+        target_non_pass = min(len(non_pass), int(round(max_total * (1.0 - max_pass_ratio))))
+        non_pass = non_pass[:target_non_pass]
+        max_passes = max(0, max_total - len(non_pass))
+    elif non_pass:
+        max_passes = int(round(len(non_pass) * max_pass_ratio / (1.0 - max_pass_ratio)))
+    else:
+        max_passes = len(passes)
+
+    combined = [*non_pass, *passes[:max_passes]]
+    rng.shuffle(combined)
+    return combined
 
 
 def split_and_deduplicate_examples(
@@ -460,6 +541,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="consensus",
         help="Deduplication strategy across multi-table boards.",
     )
+    parser.add_argument(
+        "--val-inputs",
+        nargs="+",
+        default=None,
+        help="Optional dedicated validation PBN inputs (deal keys strictly excluded from train).",
+    )
+    parser.add_argument(
+        "--prompt-version",
+        choices=("v1", "v2"),
+        default="v1",
+        help="Prompt format: v1 (raw PBN) or v2 (explicit HCP, suit lengths, void markers, last/partner bids).",
+    )
+    parser.add_argument(
+        "--max-pass-ratio",
+        type=float,
+        default=None,
+        help="Optional cap on Pass fraction in the training split (validation stays un-rebalanced).",
+    )
+    parser.add_argument(
+        "--max-train-examples",
+        type=int,
+        default=None,
+        help="Optional cap on total training examples after rebalancing.",
+    )
     parser.add_argument("--val-ratio", type=float, default=0.1, help="Validation deal ratio.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for split.")
     args = parser.parse_args(argv)
@@ -476,25 +581,63 @@ def main(argv: Sequence[str] | None = None) -> int:
                 system_id=args.system,
                 include_players=args.include_player,
                 exclude_players=args.exclude_player,
+                prompt_version=args.prompt_version,
             )
         )
 
-    train_ex, val_ex = split_and_deduplicate_examples(
-        all_examples,
-        val_ratio=args.val_ratio,
-        seed=args.seed,
-        dedup_mode=args.dedup_mode,
-    )
+    if args.val_inputs:
+        val_files = _collect_pbn_files(args.val_inputs)
+        val_raw: list[BiddingExample] = []
+        for vf in val_files:
+            val_raw.extend(
+                extract_pbn_bidding_examples(
+                    vf,
+                    system_id=args.system,
+                    include_players=args.include_player,
+                    exclude_players=args.exclude_player,
+                    prompt_version=args.prompt_version,
+                )
+            )
+        val_dedup, _ = split_and_deduplicate_examples(
+            val_raw, val_ratio=0.0, seed=args.seed, dedup_mode=args.dedup_mode
+        )
+        val_deal_keys = {ex.deal_key for ex in val_dedup if ex.deal_key}
+        train_pool = [ex for ex in all_examples if ex.deal_key not in val_deal_keys]
+        train_ex, _ = split_and_deduplicate_examples(
+            train_pool, val_ratio=0.0, seed=args.seed, dedup_mode=args.dedup_mode
+        )
+        val_ex = val_dedup
+    else:
+        train_ex, val_ex = split_and_deduplicate_examples(
+            all_examples,
+            val_ratio=args.val_ratio,
+            seed=args.seed,
+            dedup_mode=args.dedup_mode,
+        )
+
+    if args.max_pass_ratio is not None or args.max_train_examples is not None:
+        train_ex = rebalance_examples(
+            train_ex,
+            max_pass_ratio=(
+                args.max_pass_ratio if args.max_pass_ratio is not None else 0.38
+            ),
+            max_total=args.max_train_examples,
+            seed=args.seed,
+        )
+
     out_dir = Path(args.output_dir)
     n_train = write_chat_jsonl(train_ex, out_dir / "train.jsonl")
     n_val = write_chat_jsonl(val_ex, out_dir / "val.jsonl")
 
+    train_pass_cnt = sum(1 for ex in train_ex if ex.target_call == "Pass")
     summary = {
         "system_id": args.system,
+        "prompt_version": args.prompt_version,
         "pbn_files": len(pbn_files),
         "raw_examples": len(all_examples),
         "dedup_mode": args.dedup_mode,
         "train_examples": n_train,
+        "train_pass_ratio": round(train_pass_cnt / n_train, 4) if n_train else 0.0,
         "val_examples": n_val,
         "unique_deals": len({ex.deal_key for ex in (*train_ex, *val_ex)}),
         "top_calls": Counter(ex.target_call for ex in train_ex).most_common(12),

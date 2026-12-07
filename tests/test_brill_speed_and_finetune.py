@@ -11,6 +11,7 @@ from tenace.server import ModelProfile, create_app
 from tenace.finetune.dataset import (
     extract_pbn_bidding_examples,
     format_compact_auction_prompt,
+    rebalance_examples,
     write_chat_jsonl,
 )
 
@@ -162,3 +163,60 @@ Pass Pass Pass
     assert "SYS:ccba" in compact
     assert "VUL:NS" in compact
     assert "SCORE:MP" in compact
+
+
+def test_finetune_v2_symbolic_prompt_and_rebalancing(tmp_path: Path) -> None:
+    # V2 prompt must expose explicit HCP, suit lengths, void marker '-', last non-Pass bid, and partner bid.
+    v2 = format_compact_auction_prompt(
+        system_id="21gf_gib",
+        scoring_mode="IMP",
+        dealer="WEST",
+        ns_vulnerable=True,
+        ew_vulnerable=True,
+        seat="SOUTH",
+        hand_pbn="A2..AKQT5.AK9876",
+        auction_calls=[
+            ("WEST", "Pass"),
+            ("NORTH", "2H"),
+            ("EAST", "Pass"),
+            ("SOUTH", "2NT"),
+            ("WEST", "Pass"),
+            ("NORTH", "3H"),
+            ("EAST", "Pass"),
+        ],
+        prompt_version="v2",
+    )
+    assert "HCP:20" in v2  # A(4)+AKQ(9)+AK(7)=20
+    assert "SHAPE:2-0-5-6" in v2
+    assert "S(2):A2 H(0):- D(5):AKQT5 C(6):AK9876" in v2
+    assert "LAST:3H" in v2
+    assert "PRT:3H" in v2
+
+    sample_pbn = """
+[Event "Daily IMP 2026-12-06"]
+[Board "1"]
+[West "Brill"]
+[North "Brill"]
+[East "Brill"]
+[South "Brill"]
+[Dealer "N"]
+[Vulnerable "None"]
+[Deal "N:KT92.T75.864.K63 Q4.Q962.AT7.AT94 A73.3.KQ952.QJ72 J865.AKJ84.J3.85"]
+[Scoring "IMP"]
+[Auction "N"]
+Pass 1C Pass Pass
+Pass
+"""
+    pbn_file = tmp_path / "b.pbn"
+    pbn_file.write_text(sample_pbn.strip() + "\n", encoding="utf-8")
+    exs = extract_pbn_bidding_examples(pbn_file, system_id="21gf_gib", prompt_version="v2")
+    assert len(exs) == 5
+    assert "HCP:" in exs[0].prompt
+    assert "S(4):KT92" in exs[0].prompt
+
+    # 4 Pass + 1 non-Pass -> rebalancing with max_pass_ratio=0.5 caps Pass to at most 1 (1/(1+1)=0.5)
+    balanced = rebalance_examples(exs, max_pass_ratio=0.5, seed=42)
+    pass_cnt = sum(1 for e in balanced if e.target_call == "Pass")
+    non_pass_cnt = sum(1 for e in balanced if e.target_call != "Pass")
+    assert non_pass_cnt == 1
+    assert pass_cnt == 1
