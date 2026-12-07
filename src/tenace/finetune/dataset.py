@@ -22,6 +22,7 @@ _SEAT_LETTER_TO_NAME: dict[str, str] = {
     "WEST": "WEST",
 }
 _TAG_RE = re.compile(r'^\[([A-Za-z0-9_]+)\s+"(.*)"\]\s*$')
+_CC_COMMENT_RE = re.compile(r"^%\s*(CC[12])\s*-\s*(.+)$", flags=re.IGNORECASE)
 _COMMENT_RE = re.compile(r"\{[^}]*\}")
 _NOTE_MARKER_RE = re.compile(r"=\d+=")
 _CONTRACT_BID_RE = re.compile(r"^([1-7])(C|D|H|S|NT|N)$")
@@ -198,6 +199,22 @@ def _player_matches_filter(
     return True
 
 
+def _seat_matches_cc_filter(
+    seat: str,
+    cc1_name: str | None,
+    cc2_name: str | None,
+    cc_filter: str | None,
+) -> bool:
+    if not cc_filter:
+        return True
+    # Only enforce when the PBN declares % CC1 / % CC2 convention card headers.
+    if cc1_name is None and cc2_name is None:
+        return True
+    needle = cc_filter.strip().lower()
+    seat_cc = cc1_name if seat in ("NORTH", "SOUTH") else cc2_name
+    return bool(seat_cc and needle in seat_cc.lower())
+
+
 def _emit_board_examples(
     tags: dict[str, str],
     auction_tokens: list[str],
@@ -207,6 +224,9 @@ def _emit_board_examples(
     exclude_players: Sequence[str] | None,
     fallback_board_idx: int,
     prompt_version: str = "v1",
+    cc1_name: str | None = None,
+    cc2_name: str | None = None,
+    cc_filter: str | None = None,
 ) -> list[BiddingExample]:
     deal_raw = tags.get("Deal", "").strip()
     if not deal_raw or not auction_tokens:
@@ -261,6 +281,7 @@ def _emit_board_examples(
             and seat_hand.count(".") == 3
             and len(seat_hand.replace(".", "")) == 13
             and _player_matches_filter(player_name, include_players, exclude_players)
+            and _seat_matches_cc_filter(seat, cc1_name, cc2_name, cc_filter)
         ):
             prompt = format_compact_auction_prompt(
                 system_id=system_id,
@@ -296,6 +317,7 @@ def extract_pbn_bidding_examples(
     include_players: Sequence[str] | None = None,
     exclude_players: Sequence[str] | None = None,
     prompt_version: str = "v1",
+    cc_filter: str | None = None,
 ) -> list[BiddingExample]:
     """Extract per-turn supervised bidding examples from a PBN 2.1 file."""
     path = Path(pbn_path)
@@ -307,6 +329,8 @@ def extract_pbn_bidding_examples(
     in_auction = False
     auction_tokens: list[str] = []
     board_counter = 0
+    file_cc1: str | None = None
+    file_cc2: str | None = None
 
     def _flush_board() -> None:
         nonlocal board_counter, current_tags, auction_tokens, in_auction
@@ -321,6 +345,9 @@ def extract_pbn_bidding_examples(
                     exclude_players=exclude_players,
                     fallback_board_idx=board_counter,
                     prompt_version=prompt_version,
+                    cc1_name=file_cc1,
+                    cc2_name=file_cc2,
+                    cc_filter=cc_filter,
                 )
             )
         if current_tags:
@@ -337,7 +364,16 @@ def extract_pbn_bidding_examples(
             if in_auction and auction_tokens:
                 _flush_board()
             continue
-        if line.startswith("%") or line.startswith(";"):
+        if line.startswith("%"):
+            cc_match = _CC_COMMENT_RE.match(line)
+            if cc_match is not None:
+                cc_key, cc_val = cc_match.group(1).upper(), cc_match.group(2).strip()
+                if cc_key == "CC1":
+                    file_cc1 = cc_val
+                elif cc_key == "CC2":
+                    file_cc2 = cc_val
+            continue
+        if line.startswith(";"):
             continue
 
         tag_match = _TAG_RE.match(line)
@@ -565,6 +601,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional cap on total training examples after rebalancing.",
     )
+    parser.add_argument(
+        "--cc-filter",
+        default=None,
+        help="Optional substring filter on PBN '% CC1'/'% CC2' convention card headers (e.g. 21GF-GIB).",
+    )
     parser.add_argument("--val-ratio", type=float, default=0.1, help="Validation deal ratio.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for split.")
     args = parser.parse_args(argv)
@@ -582,6 +623,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 include_players=args.include_player,
                 exclude_players=args.exclude_player,
                 prompt_version=args.prompt_version,
+                cc_filter=args.cc_filter,
             )
         )
 

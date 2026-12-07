@@ -269,6 +269,21 @@ def default_fallback_strategist_from_env(
     return model, level
 
 
+def default_play_strategist_from_env(
+    env: Mapping[str, str] | None = None,
+) -> tuple[str | None, ThinkingLevel | None]:
+    """Read optional `TENACE_PLAY_STRATEGIST_MODEL` for fast play-phase strategy."""
+    mapping = os.environ if env is None else env
+    model = _opt_env(mapping, "TENACE_PLAY_STRATEGIST_MODEL")
+    if model is None:
+        return None, None
+    level = normalize_thinking_level(
+        _opt_env(mapping, "TENACE_PLAY_STRATEGIST_THINKING_LEVEL") or "LOW",
+        field_name="TENACE_PLAY_STRATEGIST_THINKING_LEVEL",
+    )
+    return model, level
+
+
 def resolve_server_bind(env: Mapping[str, str] | None = None) -> tuple[str, int]:
     """Resolve `(host, port)` from `HOST` (default `'0.0.0.0'`) and `PORT` (default `8080`)."""
     mapping = os.environ if env is None else env
@@ -1526,6 +1541,8 @@ def create_app(
     l1_timeout_s: float | None = None,
     fallback_strategist_model: str | None = None,
     fallback_strategist_thinking_level: ThinkingLevel | None = None,
+    play_strategist_model: str | None = None,
+    play_strategist_thinking_level: ThinkingLevel | None = None,
 ) -> FastAPI:
     """Create the stateless FastAPI service for Tenace on Google Cloud Run."""
     initial_profile = (
@@ -1614,6 +1631,21 @@ def create_app(
         else (env_fb_thinking if resolved_fallback_model else None)
     )
 
+    env_play_model, env_play_thinking = default_play_strategist_from_env()
+    resolved_play_strat_model = (
+        play_strategist_model.strip()
+        if isinstance(play_strategist_model, str) and play_strategist_model.strip()
+        else env_play_model
+    )
+    resolved_play_strat_thinking: ThinkingLevel | None = (
+        normalize_thinking_level(
+            play_strategist_thinking_level,
+            field_name="play_strategist_thinking_level",
+        )
+        if play_strategist_thinking_level is not None
+        else (env_play_thinking if resolved_play_strat_model else None)
+    )
+
     if web_invite_code is _UNSET:
         resolved_web_invite_code = _opt_env(os.environ, "TENACE_WEB_INVITE_CODE")
     elif web_invite_code is None:
@@ -1661,6 +1693,7 @@ def create_app(
     client_cache: OrderedDict[
         tuple[Any, ...], tuple[StructuredModelClient, StructuredModelClient]
     ] = OrderedDict()
+    play_client_cache: dict[tuple[Any, ...], StructuredModelClient] = {}
 
     # Fair-play per-(board, seat, own_hand) play-phase strategy cache for the
     # stateless Seat Robot API (/seat/play). Keyed strictly by public auction +
@@ -1733,6 +1766,36 @@ def create_app(
             while len(client_cache) > _MAX_CACHED_PROFILES:
                 client_cache.popitem(last=False)
             return built
+
+    def get_cached_play_strategist(
+        profile: ModelProfile,
+    ) -> StructuredModelClient | None:
+        if profile.mode != "vertex" or resolved_play_strat_model is None:
+            return None
+        key = (
+            profile.project,
+            profile.strategist_location,
+            resolved_play_strat_model,
+            resolved_play_strat_thinking,
+            resolved_l1_timeout_s,
+        )
+        with client_cache_lock:
+            cached = play_client_cache.get(key)
+            if cached is not None:
+                return cached
+            built_play = VertexGeminiClient(
+                project=profile.project,
+                location=profile.strategist_location,
+                model=resolved_play_strat_model,
+                thinking_level=resolved_play_strat_thinking,
+                request_timeout_s=(
+                    max(resolved_l1_timeout_s, 15.0)
+                    if resolved_l1_timeout_s is not None
+                    else 20.0
+                ),
+            )
+            play_client_cache[key] = built_play
+            return built_play
 
     app = FastAPI(
         title="Tenace Bridge Service",
@@ -2118,6 +2181,7 @@ def create_app(
             active_profile,
             is_caller_override=req.profile is not None,
         )
+        play_strategist_client = get_cached_play_strategist(active_profile)
         if req.convention_card is not None:
             active_card = req.convention_card
         elif req.bidding_system is not None:
@@ -2144,6 +2208,7 @@ def create_app(
         agent = TenaceAgent(
             seat=observer,
             strategist_client=strategist_client,
+            play_strategist_client=play_strategist_client,
             evaluator_client=evaluator_client,
             dds_evaluator=RuleDDSEvaluator(
                 num_worlds=active_dds_worlds,

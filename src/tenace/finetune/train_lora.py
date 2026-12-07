@@ -69,12 +69,14 @@ def build_prompt_completion_pair(
 
 
 def resolve_lora_target_modules(module_names: Iterable[str]) -> str | list[str]:
-    """Target only text decoder projections on multimodal checkpoints (e.g. Gemma 4)."""
+    """Target only text decoder standard Linear projections (skip vision/audio & 3D MoE experts)."""
     names = list(module_names)
     has_language_model = any("language_model" in name for name in names)
     if has_language_model:
-        proj_group = "|".join(_DEFAULT_LINEAR_PROJECTIONS)
-        return rf".*language_model.*\.({proj_group})$"
+        return (
+            r".*language_model.*\."
+            r"(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))$"
+        )
     return list(_DEFAULT_LINEAR_PROJECTIONS)
 
 

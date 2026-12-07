@@ -22,7 +22,8 @@ RUN pip install --upgrade pip && \
       "huggingface-hub>=0.30.0" && \
     python -c "import transformers, peft, trl, bitsandbytes; print('STACK_OK', transformers.__version__, peft.__version__, trl.__version__)"
 
-COPY src/tenace/finetune /app/tenace/finetune
+COPY src/tenace /app/tenace
+RUN pip install "open-spiel>=1.6" "fastapi>=0.115" "uvicorn>=0.32" "pyyaml>=6.0" "google-genai>=1.0" "google-cloud-aiplatform>=1.70"
 ENV PYTHONPATH=/app
 
 ENTRYPOINT ["python", "-m", "tenace.finetune.train_lora"]

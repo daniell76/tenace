@@ -254,6 +254,7 @@ class TenaceAgent:
         max_play_replans: int = 3,
         scoring_mode: Literal["IMP", "MP"] = "IMP",
         fast_auction: bool = False,
+        play_strategist_client: StructuredModelClient | None = None,
     ) -> None:
         self.seat = Seat(seat)
         self.scoring_mode: Literal["IMP", "MP"] = scoring_mode
@@ -265,6 +266,16 @@ class TenaceAgent:
             convention_card=convention_card,
             opponent_convention_card=opponent_convention_card,
             fast_auction=self.fast_auction,
+        )
+        self.play_strategist = (
+            StrategistEngine(
+                client=play_strategist_client,
+                convention_card=convention_card,
+                opponent_convention_card=opponent_convention_card,
+                fast_auction=self.fast_auction,
+            )
+            if play_strategist_client is not None
+            else self.strategist
         )
         self.evaluator = TacticalOptionEvaluator(
             client=evaluator_client,
@@ -462,7 +473,10 @@ class TenaceAgent:
             elif facts.surprise_events:
                 trigger_reasons.append("; ".join(facts.surprise_events))
 
-            self.strategy = self.strategist.update_strategy(
+            active_strategist = (
+                self.play_strategist if facts.phase == "play" else self.strategist
+            )
+            self.strategy = active_strategist.update_strategy(
                 facts,
                 self.strategy,
                 trigger_reason="; ".join(trigger_reasons),
@@ -543,7 +557,10 @@ class TenaceAgent:
                 if decision.violation_reason.strip()
                 else "Layer-2 flagged assumption violation"
             )
-            self.strategy = self.strategist.update_strategy(
+            active_strategist = (
+                self.play_strategist if facts.phase == "play" else self.strategist
+            )
+            self.strategy = active_strategist.update_strategy(
                 facts,
                 self.strategy,
                 trigger_reason=reason,
