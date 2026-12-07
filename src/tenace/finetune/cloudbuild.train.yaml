@@ -10,6 +10,15 @@ steps:
         else
           docker build -f src/tenace/finetune/Dockerfile.train -t "${_IMAGE_URI}" .
         fi
+        docker run --rm --entrypoint python "${_IMAGE_URI}" -c "
+        from peft import LoraConfig
+        from trl import SFTConfig
+        from tenace.finetune.train_lora import build_parser
+        build_parser()
+        LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, bias='none', task_type='CAUSAL_LM', target_modules=['q_proj'])
+        SFTConfig(output_dir='/tmp/chk', num_train_epochs=1, per_device_train_batch_size=4, gradient_accumulation_steps=4, learning_rate=2e-4, lr_scheduler_type='cosine', warmup_steps=0.05, optim='paged_adamw_8bit', bf16=True, gradient_checkpointing=True, gradient_checkpointing_kwargs={'use_reentrant': False}, logging_steps=25, eval_strategy='epoch', save_strategy='epoch', max_length=256, completion_only_loss=True, report_to='none', seed=42)
+        print('CONFIG_SMOKE_OK')
+        "
 substitutions:
   _CACHE_FROM: ""
 images:

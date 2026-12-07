@@ -501,7 +501,7 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.lr,
         lr_scheduler_type="cosine",
-        warmup_ratio=0.05,
+        warmup_steps=0.05,
         optim="paged_adamw_8bit" if args.load_in_4bit else "adamw_torch",
         bf16=True,
         gradient_checkpointing=True,
