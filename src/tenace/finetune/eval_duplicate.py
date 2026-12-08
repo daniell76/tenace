@@ -152,9 +152,10 @@ class LoRAAuctionStrategist:
         self.call_count += 1
 
         call = normalize_predicted_bid(raw_out) or "Pass"
+        directive = "Pass" if call == "Pass" else f"Bid {call}"
         return StrategyState(  # type: ignore[return-value]
             phase="auction",
-            plan_summary=f"Bid {call}; LoRA {self.system_id} auction call.",
+            plan_summary=f"{directive}; LoRA {self.system_id} auction call.",
             target_or_threat="System auction",
             assumptions=[],
             seat_constraints={},
@@ -162,14 +163,15 @@ class LoRAAuctionStrategist:
         )
 
 
-def _build_local_peft_predictor(
+def _build_local_peft_predictors(
     *,
     base_model: str,
     adapter_uri: str,
     work_dir: Path,
+    opponent_adapter_uri: str | None = None,
     hf_token_secret: str | None = None,
     attn_implementation: str = "eager",
-) -> Callable[[str], str]:
+) -> tuple[Callable[[str], str], Callable[[str], str] | None]:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from peft import PeftModel
@@ -182,9 +184,18 @@ def _build_local_peft_predictor(
         else base_model
     )
     adapter_src = (
-        str(_download_gcs_model_dir(adapter_uri, work_dir / "adapter"))
+        str(_download_gcs_model_dir(adapter_uri, work_dir / "adapter_team_a"))
         if adapter_uri.startswith("gs://")
         else adapter_uri
+    )
+    opp_src = (
+        (
+            str(_download_gcs_model_dir(opponent_adapter_uri, work_dir / "adapter_team_b"))
+            if opponent_adapter_uri.startswith("gs://")
+            else opponent_adapter_uri
+        )
+        if opponent_adapter_uri
+        else None
     )
 
     tok_kwargs: dict[str, Any] = {}
@@ -207,40 +218,65 @@ def _build_local_peft_predictor(
         quant_cfg=quant_cfg,
         attn_implementation=attn_implementation,
     )
-    model = PeftModel.from_pretrained(base, adapter_src)
+    model = PeftModel.from_pretrained(base, adapter_src, adapter_name="team_a")
+    if opp_src is not None:
+        model.load_adapter(opp_src, adapter_name="team_b")
     if hasattr(model, "config"):
         model.config.use_cache = True
     model.eval()
     device = next(model.parameters()).device
 
-    def _predict(compact_prompt: str) -> str:
-        msgs = [
-            {
-                "role": "user",
-                "content": f"Output ONLY the single best legal bridge call.\n{compact_prompt}",
-            }
-        ]
-        try:
-            rendered = tokenizer.apply_chat_template(
-                msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
-            )
-        except TypeError:
-            rendered = tokenizer.apply_chat_template(
-                msgs, tokenize=False, add_generation_prompt=True
-            )
-        enc = tokenizer(rendered, return_tensors="pt")
-        enc = {k: v.to(device) for k, v in enc.items()}
-        in_len = enc["input_ids"].shape[1]
-        with torch.inference_mode():
-            out_ids = model.generate(
-                **enc,
-                max_new_tokens=6,
-                do_sample=False,
-                pad_token_id=tokenizer.pad_token_id,
-            )
-        return str(tokenizer.decode(out_ids[0, in_len:], skip_special_tokens=True)).strip()
+    def _make_predict(adapter_name: str) -> Callable[[str], str]:
+        def _predict(compact_prompt: str) -> str:
+            if opp_src is not None:
+                model.set_adapter(adapter_name)
+            msgs = [
+                {
+                    "role": "user",
+                    "content": f"Output ONLY the single best legal bridge call.\n{compact_prompt}",
+                }
+            ]
+            try:
+                rendered = tokenizer.apply_chat_template(
+                    msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
+                )
+            except TypeError:
+                rendered = tokenizer.apply_chat_template(
+                    msgs, tokenize=False, add_generation_prompt=True
+                )
+            enc = tokenizer(rendered, return_tensors="pt")
+            enc = {k: v.to(device) for k, v in enc.items()}
+            in_len = enc["input_ids"].shape[1]
+            with torch.inference_mode():
+                out_ids = model.generate(
+                    **enc,
+                    max_new_tokens=6,
+                    do_sample=False,
+                    pad_token_id=tokenizer.pad_token_id,
+                )
+            return str(tokenizer.decode(out_ids[0, in_len:], skip_special_tokens=True)).strip()
 
-    return _predict
+        return _predict
+
+    return _make_predict("team_a"), (_make_predict("team_b") if opp_src is not None else None)
+
+
+def _build_local_peft_predictor(
+    *,
+    base_model: str,
+    adapter_uri: str,
+    work_dir: Path,
+    hf_token_secret: str | None = None,
+    attn_implementation: str = "eager",
+) -> Callable[[str], str]:
+    pred_a, _ = _build_local_peft_predictors(
+        base_model=base_model,
+        adapter_uri=adapter_uri,
+        work_dir=work_dir,
+        hf_token_secret=hf_token_secret,
+        attn_implementation=attn_implementation,
+    )
+    return pred_a
 
 
 def build_benchmark_result(
@@ -252,20 +288,31 @@ def build_benchmark_result(
     seed: int,
     lora_calls: int,
     total_latency_s: float,
+    opponent_adapter_uri: str | None = None,
+    opponent_lora_calls: int = 0,
+    opponent_total_latency_s: float = 0.0,
     use_double_dummy_result: bool = True,
 ) -> dict[str, Any]:
     """Serialize a `MatchSummary` and LoRA timing counters into benchmark JSON."""
     avg_ms = round(1000.0 * total_latency_s / lora_calls, 1) if lora_calls else 0.0
+    opp_avg_ms = (
+        round(1000.0 * opponent_total_latency_s / opponent_lora_calls, 1)
+        if opponent_lora_calls
+        else 0.0
+    )
     board_count = len(summary.boards)
     mean_imp = round(summary.total_imps_team_a / board_count, 3) if board_count else 0.0
     return {
         "system_id": system_id,
         "adapter_uri": adapter_uri,
+        "opponent_adapter_uri": opponent_adapter_uri,
         "boards": boards,
         "seed": seed,
         "use_double_dummy_result": use_double_dummy_result,
         "lora_calls": lora_calls,
         "avg_ms_per_bid": avg_ms,
+        "opponent_lora_calls": opponent_lora_calls,
+        "opponent_avg_ms_per_bid": opp_avg_ms,
         "team_a_total_imps": summary.total_imps_team_a,
         "team_b_total_imps": summary.total_imps_team_b,
         "mean_imp_per_board": mean_imp,
@@ -283,6 +330,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="gs://vertex-model-garden-public-us/gemma4/gemma-4-E4B-it",
     )
     parser.add_argument("--adapter-uri", required=True, help="Local dir or gs:// adapter URI.")
+    parser.add_argument(
+        "--opponent-adapter-uri",
+        default=None,
+        help="Optional local dir or gs:// PEFT adapter URI for Team B head-to-head.",
+    )
     parser.add_argument("--system-id", default="21gf_gib")
     parser.add_argument("--boards", type=int, default=16)
     parser.add_argument("--seed", type=int, default=7001)
@@ -300,16 +352,26 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     work_dir = Path(args.output_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
-    predict_fn = _build_local_peft_predictor(
+    predict_a, predict_b = _build_local_peft_predictors(
         base_model=args.base_model,
         adapter_uri=args.adapter_uri,
+        opponent_adapter_uri=args.opponent_adapter_uri,
         work_dir=work_dir,
         hf_token_secret=args.hf_token_secret,
     )
     lora_client = LoRAAuctionStrategist(
-        predict_fn=predict_fn,
+        predict_fn=predict_a,
         system_id=args.system_id,
         prompt_version="v2",
+    )
+    opp_lora_client = (
+        LoRAAuctionStrategist(
+            predict_fn=predict_b,
+            system_id=args.system_id,
+            prompt_version="v2",
+        )
+        if predict_b is not None
+        else None
     )
     play_client = HeuristicMockModelClient()
     eval_client = HeuristicMockModelClient()
@@ -329,10 +391,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_play_replans=1,
         )
 
-    def mock_team(seat: Seat) -> TenaceAgent:
+    def opponent_team(seat: Seat) -> TenaceAgent:
         return TenaceAgent(
             seat=seat,
-            strategist_client=play_client,
+            strategist_client=opp_lora_client if opp_lora_client is not None else play_client,
+            play_strategist_client=play_client,
             evaluator_client=eval_client,
             dds_evaluator=RuleDDSEvaluator(
                 num_worlds=args.dds_worlds, rng_seed=(args.seed * 37) + int(seat) + 100
@@ -349,13 +412,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         f"Running {args.boards}-board duplicate IMP benchmark "
         f"(system={args.system_id}, seed={args.seed}, dds_worlds={args.dds_worlds}, "
-        f"adapter={args.adapter_uri}) ...",
+        f"team_a={args.adapter_uri}, team_b={args.opponent_adapter_uri or 'mock'}) ...",
         flush=True,
     )
     t_match = time.perf_counter()
     summary = runner.play_match(
         team_a_factory=lora_team,
-        team_b_factory=mock_team,
+        team_b_factory=opponent_team,
         num_boards=args.boards,
     )
     print(f"Completed {len(summary.boards)} boards in {time.perf_counter() - t_match:.1f}s.", flush=True)
@@ -363,10 +426,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary=summary,
         system_id=args.system_id,
         adapter_uri=args.adapter_uri,
+        opponent_adapter_uri=args.opponent_adapter_uri,
         boards=args.boards,
         seed=args.seed,
         lora_calls=lora_client.call_count,
         total_latency_s=lora_client.total_latency_s,
+        opponent_lora_calls=opp_lora_client.call_count if opp_lora_client is not None else 0,
+        opponent_total_latency_s=(
+            opp_lora_client.total_latency_s if opp_lora_client is not None else 0.0
+        ),
         use_double_dummy_result=True,
     )
     out_path = work_dir / "results"

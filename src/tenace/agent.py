@@ -43,7 +43,7 @@ _CONTRACT_BID_CMD_RE = re.compile(
 )
 _LEADING_RDBL_RE = re.compile(r"^(?:bid\s+)?(?:XX|redouble|rdbl)\b", flags=re.IGNORECASE)
 _LEADING_DBL_RE = re.compile(r"^(?:bid\s+)?(?:X|double|dbl)\b", flags=re.IGNORECASE)
-_LEADING_PASS_RE = re.compile(r"^pass\b", flags=re.IGNORECASE)
+_LEADING_PASS_RE = re.compile(r"^(?:bid\s+)?pass\b", flags=re.IGNORECASE)
 _OR_ALT_BID_RE = re.compile(
     r"^\s*(?:or|/)\s*(?:consider\s+|bid\s+|raise\s+to\s+|jump\s+to\s+)?"
     r"(?:[1-7](?:NT|[CDHS])|pass|double|dbl|redouble|rdbl|xx|x)\b",

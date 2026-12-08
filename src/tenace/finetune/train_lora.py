@@ -10,10 +10,14 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import time
+import traceback
 from typing import Any
 
 _DEFAULT_LINEAR_PROJECTIONS: tuple[str, ...] = (
@@ -222,6 +226,65 @@ def _download_gcs_model_dir(gcs_uri: str, local_dir: Path) -> Path:
     return local_dir
 
 
+def format_progress_payload(
+    *,
+    stage: str,
+    step: int = 0,
+    max_steps: int = 0,
+    epoch: float | None = None,
+    loss: float | None = None,
+    elapsed_s: float = 0.0,
+    effective_batch_size: int = 0,
+    device_map_counts: dict[str, int] | None = None,
+    last_checkpoint: str | None = None,
+    error: str | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a compact JSON heartbeat describing training stage, throughput, and ETA."""
+    steps_per_sec = round(step / elapsed_s, 4) if step > 0 and elapsed_s > 0 else 0.0
+    examples_per_sec = (
+        round(steps_per_sec * effective_batch_size, 3)
+        if steps_per_sec > 0 and effective_batch_size > 0
+        else 0.0
+    )
+    remaining = max(0, max_steps - step)
+    eta_min = round((remaining / steps_per_sec) / 60.0, 2) if steps_per_sec > 0 and max_steps > 0 else None
+    payload: dict[str, Any] = {
+        "stage": stage,
+        "step": int(step),
+        "max_steps": int(max_steps),
+        "epoch": round(float(epoch), 4) if epoch is not None else None,
+        "loss": round(float(loss), 5) if loss is not None else None,
+        "elapsed_s": round(float(elapsed_s), 1),
+        "steps_per_sec": steps_per_sec,
+        "examples_per_sec": examples_per_sec,
+        "eta_min": eta_min,
+        "updated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if device_map_counts is not None:
+        payload["device_map_counts"] = dict(device_map_counts)
+    if last_checkpoint is not None:
+        payload["last_checkpoint"] = last_checkpoint
+    if error is not None:
+        payload["error"] = error
+    if extra:
+        payload["extra"] = extra
+    return payload
+
+
+def _upload_json_to_gcs(payload: dict[str, Any], gcs_uri: str) -> None:
+    if not gcs_uri.startswith("gs://"):
+        raise ValueError(f"Expected gs:// URI, got {gcs_uri!r}")
+    from google.cloud import storage
+
+    bucket_name, blob_name = gcs_uri[5:].split("/", 1)
+    client = storage.Client()
+    client.bucket(bucket_name).blob(blob_name).upload_from_string(
+        json.dumps(payload, indent=2) + "\n",
+        content_type="application/json",
+    )
+
+
 def _upload_dir_to_gcs(local_dir: Path, gcs_uri: str) -> None:
     if not gcs_uri.startswith("gs://"):
         raise ValueError(f"Expected gs:// URI, got {gcs_uri!r}")
@@ -386,12 +449,70 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
     import torch
     from datasets import Dataset
     from peft import LoraConfig
-    from transformers import AutoTokenizer, BitsAndBytesConfig
+    from transformers import AutoTokenizer, BitsAndBytesConfig, TrainerCallback
     from trl import SFTConfig, SFTTrainer
 
     work_dir = Path(args.output_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
+    gcs_base = args.gcs_output_uri.rstrip("/") if args.gcs_output_uri else None
+    t_run_start = time.perf_counter()
+    eff_batch = max(1, int(args.batch_size) * int(args.grad_accum))
 
+    def _emit_progress(stage: str, **kwargs: Any) -> None:
+        kwargs.setdefault("elapsed_s", time.perf_counter() - t_run_start)
+        kwargs.setdefault("effective_batch_size", eff_batch)
+        payload = format_progress_payload(stage=stage, **kwargs)
+        (work_dir / "progress.json").write_text(
+            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+        )
+        print(f"PROGRESS: {json.dumps(payload)}", flush=True)
+        if gcs_base is not None:
+            try:
+                _upload_json_to_gcs(payload, f"{gcs_base}/progress.json")
+            except Exception as upload_exc:
+                print(f"WARN: failed uploading progress.json: {upload_exc!r}", flush=True)
+
+    try:
+        return _run_training_pipeline(
+            args=args,
+            work_dir=work_dir,
+            gcs_base=gcs_base,
+            eff_batch=eff_batch,
+            emit_progress=_emit_progress,
+            torch=torch,
+            Dataset=Dataset,
+            LoraConfig=LoraConfig,
+            AutoTokenizer=AutoTokenizer,
+            BitsAndBytesConfig=BitsAndBytesConfig,
+            TrainerCallback=TrainerCallback,
+            SFTConfig=SFTConfig,
+            SFTTrainer=SFTTrainer,
+        )
+    except BaseException as exc:
+        _emit_progress(
+            "failed",
+            error=f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-2000:]}",
+        )
+        raise
+
+
+def _run_training_pipeline(
+    *,
+    args: argparse.Namespace,
+    work_dir: Path,
+    gcs_base: str | None,
+    eff_batch: int,
+    emit_progress: Any,
+    torch: Any,
+    Dataset: Any,
+    LoraConfig: Any,
+    AutoTokenizer: Any,
+    BitsAndBytesConfig: Any,
+    TrainerCallback: Any,
+    SFTConfig: Any,
+    SFTTrainer: Any,
+) -> dict[str, Any]:
+    emit_progress("downloading_data")
     train_path = _download_if_gcs_file(args.train_jsonl, work_dir / "data" / "train.jsonl")
     val_path = (
         _download_if_gcs_file(args.val_jsonl, work_dir / "data" / "val.jsonl")
@@ -401,6 +522,7 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
 
     hf_token = _resolve_hf_token(args.hf_token_secret)
     if args.base_model.startswith("gs://"):
+        emit_progress("downloading_model")
         print(f"Downloading base model from {args.base_model} ...", flush=True)
         model_source = str(_download_gcs_model_dir(args.base_model, work_dir / "base_model"))
     else:
@@ -459,6 +581,7 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
             ],
         )
 
+    emit_progress("loading_model", extra={"load_in_4bit": bool(args.load_in_4bit), "train_examples": len(train_rows)})
     print(f"Loading model {model_source} (4bit={args.load_in_4bit}) ...", flush=True)
     model = _load_model_for_lora(
         model_source,
@@ -467,12 +590,15 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
         attn_implementation=args.attn_implementation,
     )
     hf_map = getattr(model, "hf_device_map", None)
+    device_counts: dict[str, int] | None = None
     if isinstance(hf_map, dict):
         counts: dict[str, int] = {}
         for dev in hf_map.values():
             key = str(dev)
             counts[key] = counts.get(key, 0) + 1
+        device_counts = counts
         print(f"Loaded hf_device_map module distribution: {counts}", flush=True)
+    emit_progress("model_loaded", device_map_counts=device_counts)
 
     baseline_metrics: dict[str, Any] = {}
     if val_rows and args.baseline_eval_samples > 0:
@@ -532,6 +658,85 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
         seed=args.seed,
     )
 
+    class _GcsProgressCallback(TrainerCallback):
+        def __init__(self) -> None:
+            self._t_train = time.perf_counter()
+            self._last_loss: float | None = None
+            self._last_ckpt: str | None = None
+
+        def on_train_begin(self, _args: Any, state: Any, _control: Any, **_kw: Any) -> None:
+            self._t_train = time.perf_counter()
+            emit_progress(
+                "training_start",
+                step=0,
+                max_steps=int(state.max_steps or 0),
+                epoch=0.0,
+                elapsed_s=0.0,
+                device_map_counts=device_counts,
+            )
+
+        def on_log(self, _args: Any, state: Any, _control: Any, logs: dict[str, Any] | None = None, **_kw: Any) -> None:
+            if logs and isinstance(logs.get("loss"), (int, float)):
+                self._last_loss = float(logs["loss"])
+                step = int(state.global_step or 0)
+                max_steps = int(state.max_steps or 0)
+                if step > 0:
+                    emit_progress(
+                        "training",
+                        step=step,
+                        max_steps=max_steps,
+                        epoch=state.epoch,
+                        loss=self._last_loss,
+                        elapsed_s=time.perf_counter() - self._t_train,
+                        effective_batch_size=eff_batch,
+                        device_map_counts=device_counts,
+                        last_checkpoint=self._last_ckpt,
+                    )
+
+        def on_step_end(self, _args: Any, state: Any, _control: Any, **kw: Any) -> None:
+            step = int(state.global_step or 0)
+            max_steps = int(state.max_steps or 0)
+            ckpt_every = int(getattr(args, "gcs_checkpoint_steps", 0) or 0)
+            uploaded_ckpt = False
+            if (
+                gcs_base is not None
+                and ckpt_every > 0
+                and step > 0
+                and (max_steps == 0 or step < max_steps)
+                and step % ckpt_every == 0
+                and kw.get("model") is not None
+            ):
+                ckpt_name = f"step_{step}"
+                ckpt_dir = work_dir / "tmp_gcs_ckpt" / ckpt_name
+                try:
+                    if ckpt_dir.exists():
+                        shutil.rmtree(ckpt_dir)
+                    ckpt_dir.mkdir(parents=True, exist_ok=True)
+                    kw["model"].save_pretrained(str(ckpt_dir))
+                    _upload_dir_to_gcs(ckpt_dir, f"{gcs_base}/checkpoints/{ckpt_name}")
+                    self._last_ckpt = ckpt_name
+                    uploaded_ckpt = True
+                except Exception as ckpt_exc:
+                    print(f"WARN: failed uploading checkpoint {ckpt_name}: {ckpt_exc!r}", flush=True)
+                finally:
+                    shutil.rmtree(ckpt_dir, ignore_errors=True)
+
+            every = int(getattr(args, "progress_every_steps", 25) or 0)
+            if uploaded_ckpt or (
+                every > 0 and (step == 1 or step % every == 0 or (max_steps > 0 and step == max_steps))
+            ):
+                emit_progress(
+                    "training",
+                    step=step,
+                    max_steps=max_steps,
+                    epoch=state.epoch,
+                    loss=self._last_loss,
+                    elapsed_s=time.perf_counter() - self._t_train,
+                    effective_batch_size=eff_batch,
+                    device_map_counts=device_counts,
+                    last_checkpoint=self._last_ckpt,
+                )
+
     trainer = SFTTrainer(
         model=model,
         args=sft_config,
@@ -539,8 +744,10 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
         eval_dataset=val_ds,
         processing_class=tokenizer,
         peft_config=peft_config,
+        callbacks=[_GcsProgressCallback()],
     )
     train_result = trainer.train()
+    emit_progress("evaluating", step=int(trainer.state.global_step or 0), max_steps=int(trainer.state.max_steps or 0), loss=float(train_result.training_loss))
     eval_loss_metrics = trainer.evaluate() if val_ds is not None else {}
 
     adapter_dir.mkdir(parents=True, exist_ok=True)
@@ -589,8 +796,17 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     if args.gcs_output_uri:
+        emit_progress("uploading", step=int(trainer.state.global_step or 0), max_steps=int(trainer.state.max_steps or 0), extra={"post_lora_eval": post_eval_metrics})
         print(f"Uploading adapter & eval artifacts to {args.gcs_output_uri} ...", flush=True)
         _upload_dir_to_gcs(adapter_dir, args.gcs_output_uri)
+    emit_progress(
+        "completed",
+        step=int(trainer.state.global_step or 0),
+        max_steps=int(trainer.state.max_steps or 0),
+        epoch=args.epochs,
+        loss=float(train_result.training_loss),
+        extra={"post_lora_eval": post_eval_metrics, "eval_loss_metrics": meta["eval_loss_metrics"]},
+    )
     return meta
 
 
@@ -630,6 +846,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--load-in-4bit", action="store_true", default=True)
     parser.add_argument("--no-4bit", dest="load_in_4bit", action="store_false")
     parser.add_argument("--attn-implementation", default="eager")
+    parser.add_argument("--progress-every-steps", type=int, default=25)
+    parser.add_argument("--gcs-checkpoint-steps", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     return parser
 
