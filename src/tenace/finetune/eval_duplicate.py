@@ -17,9 +17,13 @@ from tenace.domain.types import Seat, StrategyState
 from tenace.finetune.dataset import format_compact_auction_prompt
 from tenace.finetune.train_lora import (
     _download_gcs_model_dir,
+    _download_if_gcs_file,
+    _load_jsonl_rows,
     _load_model_for_lora,
     _resolve_hf_token,
     _upload_dir_to_gcs,
+    build_prompt_completion_pair,
+    compute_eval_metrics,
     normalize_predicted_bid,
 )
 
@@ -163,7 +167,153 @@ class LoRAAuctionStrategist:
         )
 
 
-def _build_local_peft_predictors(
+def resolve_pass_token_ids(tokenizer: Any) -> list[int]:
+    """Return unique single-token vocabulary IDs representing `Pass` without biasing spaces."""
+    ids: list[int] = []
+    for text in ("Pass", " Pass"):
+        encoded = list(tokenizer.encode(text, add_special_tokens=False))
+        if len(encoded) == 1 and int(encoded[0]) not in ids:
+            ids.append(int(encoded[0]))
+    if not ids:
+        fallback = list(tokenizer.encode("Pass", add_special_tokens=False))
+        if fallback:
+            ids.append(int(fallback[0]))
+    return ids
+
+
+def sweep_pass_logit_biases(
+    records: Sequence[dict[str, Any]],
+    biases: Sequence[float],
+) -> list[dict[str, Any]]:
+    """Exactly evaluate non-negative step-0 greedy `Pass` logit biases from saved margins."""
+    targets = [str(r["target"]) for r in records]
+    results: list[dict[str, Any]] = []
+    for raw_bias in biases:
+        bias = float(raw_bias)
+        if bias < 0.0:
+            raise ValueError(f"sweep_pass_logit_biases requires non-negative biases, got {bias!r}")
+        preds: list[str] = []
+        miss_tgt_pass = 0
+        miss_pred_pass = 0
+        for rec in records:
+            base_pred = str(rec.get("base_prediction") or "")
+            best_pass = float(rec["best_pass_logit"])
+            best_other = float(rec["best_other_logit"])
+            pred = "Pass" if (best_pass + bias > best_other or base_pred == "Pass") else base_pred
+            preds.append(pred)
+            tgt = str(rec["target"])
+            if pred != tgt:
+                if tgt == "Pass":
+                    miss_tgt_pass += 1
+                if pred == "Pass":
+                    miss_pred_pass += 1
+        metrics = compute_eval_metrics(preds, targets)
+        metrics["bias"] = round(bias, 4)
+        metrics["miss_tgt_pass"] = miss_tgt_pass
+        metrics["miss_pred_pass"] = miss_pred_pass
+        results.append(metrics)
+    return results
+
+
+def select_best_pass_bias(sweep_rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Select the sweep entry maximizing exact match, breaking ties by error balance."""
+    if not sweep_rows:
+        raise ValueError("sweep_rows must not be empty")
+    return min(
+        sweep_rows,
+        key=lambda row: (
+            -float(row["exact_match"]),
+            abs(int(row["miss_tgt_pass"]) - int(row["miss_pred_pass"])),
+            abs(float(row["bias"])),
+        ),
+    )
+
+
+def _run_pass_bias_sweep(
+    *,
+    model: Any,
+    tokenizer: Any,
+    val_jsonl: str,
+    work_dir: Path,
+    biases: Sequence[float],
+    pass_token_ids: Sequence[int],
+    batch_size: int = 32,
+    adapter_name: str | None = None,
+) -> dict[str, Any]:
+    import torch
+
+    val_path = _download_if_gcs_file(val_jsonl, work_dir / "data" / "sweep_val.jsonl")
+    raw_rows = _load_jsonl_rows(val_path)
+    prepared = []
+    for rec in raw_rows:
+        msgs = rec["messages"]
+        pair = build_prompt_completion_pair(msgs, tokenizer)
+        prepared.append(
+            {
+                "prompt": pair["prompt"],
+                "target": normalize_predicted_bid(str(msgs[-1]["content"])) or str(msgs[-1]["content"]).strip(),
+            }
+        )
+
+    if adapter_name is not None:
+        model.set_adapter(adapter_name)
+    orig_padding_side = tokenizer.padding_side
+    tokenizer.padding_side = "left"
+    device = next(model.parameters()).device
+    records: list[dict[str, Any]] = []
+    try:
+        with torch.inference_mode():
+            for start in range(0, len(prepared), batch_size):
+                batch = prepared[start : start + batch_size]
+                enc = tokenizer(
+                    [r["prompt"] for r in batch],
+                    return_tensors="pt",
+                    padding=True,
+                    truncation=True,
+                    max_length=256,
+                )
+                enc = {k: v.to(device) for k, v in enc.items()}
+                in_len = enc["input_ids"].shape[1]
+                out = model.generate(
+                    **enc,
+                    max_new_tokens=6,
+                    do_sample=False,
+                    pad_token_id=tokenizer.pad_token_id,
+                    output_scores=True,
+                    return_dict_in_generate=True,
+                )
+                step0 = out.scores[0].float()
+                best_pass = step0[:, list(pass_token_ids)].max(dim=-1).values
+                masked = step0.clone()
+                masked[:, list(pass_token_ids)] = float("-inf")
+                best_other = masked.max(dim=-1).values
+                decoded = tokenizer.batch_decode(out.sequences[:, in_len:], skip_special_tokens=True)
+                for row, txt, bp, bo in zip(
+                    batch, decoded, best_pass.tolist(), best_other.tolist(), strict=True
+                ):
+                    records.append(
+                        {
+                            "target": row["target"],
+                            "base_prediction": normalize_predicted_bid(txt) or "",
+                            "best_pass_logit": float(bp),
+                            "best_other_logit": float(bo),
+                        }
+                    )
+    finally:
+        tokenizer.padding_side = orig_padding_side
+
+    sweep_rows = sweep_pass_logit_biases(records, biases)
+    best = select_best_pass_bias(sweep_rows)
+    return {
+        "val_jsonl": val_jsonl,
+        "total": len(records),
+        "pass_token_ids": list(pass_token_ids),
+        "best": best,
+        "rows": sweep_rows,
+    }
+
+
+def _load_peft_bundle(
     *,
     base_model: str,
     adapter_uri: str,
@@ -171,7 +321,7 @@ def _build_local_peft_predictors(
     opponent_adapter_uri: str | None = None,
     hf_token_secret: str | None = None,
     attn_implementation: str = "eager",
-) -> tuple[Callable[[str], str], Callable[[str], str] | None]:
+) -> tuple[Any, Any, bool, list[int]]:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from peft import PeftModel
@@ -219,46 +369,115 @@ def _build_local_peft_predictors(
         attn_implementation=attn_implementation,
     )
     model = PeftModel.from_pretrained(base, adapter_src, adapter_name="team_a")
-    if opp_src is not None:
+    has_opp = opp_src is not None
+    if has_opp:
         model.load_adapter(opp_src, adapter_name="team_b")
     if hasattr(model, "config"):
         model.config.use_cache = True
     model.eval()
+    return model, tokenizer, has_opp, resolve_pass_token_ids(tokenizer)
+
+
+def _make_adapter_predictor(
+    *,
+    model: Any,
+    tokenizer: Any,
+    adapter_name: str,
+    switch_adapter: bool,
+    pass_token_ids: Sequence[int],
+    pass_logit_bias: float = 0.0,
+) -> Callable[[str], str]:
+    import torch
+    from transformers import LogitsProcessor, LogitsProcessorList
+
     device = next(model.parameters()).device
+    ids_list = list(pass_token_ids)
+    bias_val = float(pass_logit_bias)
 
-    def _make_predict(adapter_name: str) -> Callable[[str], str]:
-        def _predict(compact_prompt: str) -> str:
-            if opp_src is not None:
-                model.set_adapter(adapter_name)
-            msgs = [
-                {
-                    "role": "user",
-                    "content": f"Output ONLY the single best legal bridge call.\n{compact_prompt}",
-                }
-            ]
-            try:
-                rendered = tokenizer.apply_chat_template(
-                    msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
-                )
-            except TypeError:
-                rendered = tokenizer.apply_chat_template(
-                    msgs, tokenize=False, add_generation_prompt=True
-                )
-            enc = tokenizer(rendered, return_tensors="pt")
-            enc = {k: v.to(device) for k, v in enc.items()}
-            in_len = enc["input_ids"].shape[1]
-            with torch.inference_mode():
-                out_ids = model.generate(
-                    **enc,
-                    max_new_tokens=6,
-                    do_sample=False,
-                    pad_token_id=tokenizer.pad_token_id,
-                )
-            return str(tokenizer.decode(out_ids[0, in_len:], skip_special_tokens=True)).strip()
+    class _FirstStepBias(LogitsProcessor):
+        def __init__(self, prompt_len: int) -> None:
+            self._prompt_len = prompt_len
 
-        return _predict
+        def __call__(self, input_ids: Any, scores: Any) -> Any:
+            if input_ids.shape[1] == self._prompt_len:
+                scores = scores.clone()
+                scores[:, ids_list] = scores[:, ids_list] + bias_val
+            return scores
 
-    return _make_predict("team_a"), (_make_predict("team_b") if opp_src is not None else None)
+    def _predict(compact_prompt: str) -> str:
+        if switch_adapter:
+            model.set_adapter(adapter_name)
+        msgs = [
+            {
+                "role": "user",
+                "content": f"Output ONLY the single best legal bridge call.\n{compact_prompt}",
+            }
+        ]
+        try:
+            rendered = tokenizer.apply_chat_template(
+                msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
+            )
+        except TypeError:
+            rendered = tokenizer.apply_chat_template(
+                msgs, tokenize=False, add_generation_prompt=True
+            )
+        enc = tokenizer(rendered, return_tensors="pt")
+        enc = {k: v.to(device) for k, v in enc.items()}
+        in_len = enc["input_ids"].shape[1]
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": 6,
+            "do_sample": False,
+            "pad_token_id": tokenizer.pad_token_id,
+        }
+        if bias_val != 0.0 and ids_list:
+            gen_kwargs["logits_processor"] = LogitsProcessorList([_FirstStepBias(in_len)])
+        with torch.inference_mode():
+            out_ids = model.generate(**enc, **gen_kwargs)
+        return str(tokenizer.decode(out_ids[0, in_len:], skip_special_tokens=True)).strip()
+
+    return _predict
+
+
+def _build_local_peft_predictors(
+    *,
+    base_model: str,
+    adapter_uri: str,
+    work_dir: Path,
+    opponent_adapter_uri: str | None = None,
+    pass_logit_bias: float = 0.0,
+    opponent_pass_logit_bias: float = 0.0,
+    hf_token_secret: str | None = None,
+    attn_implementation: str = "eager",
+) -> tuple[Callable[[str], str], Callable[[str], str] | None]:
+    model, tokenizer, has_opp, pass_ids = _load_peft_bundle(
+        base_model=base_model,
+        adapter_uri=adapter_uri,
+        work_dir=work_dir,
+        opponent_adapter_uri=opponent_adapter_uri,
+        hf_token_secret=hf_token_secret,
+        attn_implementation=attn_implementation,
+    )
+    pred_a = _make_adapter_predictor(
+        model=model,
+        tokenizer=tokenizer,
+        adapter_name="team_a",
+        switch_adapter=has_opp,
+        pass_token_ids=pass_ids,
+        pass_logit_bias=pass_logit_bias,
+    )
+    pred_b = (
+        _make_adapter_predictor(
+            model=model,
+            tokenizer=tokenizer,
+            adapter_name="team_b",
+            switch_adapter=True,
+            pass_token_ids=pass_ids,
+            pass_logit_bias=opponent_pass_logit_bias,
+        )
+        if has_opp
+        else None
+    )
+    return pred_a, pred_b
 
 
 def _build_local_peft_predictor(
@@ -289,6 +508,8 @@ def build_benchmark_result(
     lora_calls: int,
     total_latency_s: float,
     opponent_adapter_uri: str | None = None,
+    pass_logit_bias: float = 0.0,
+    opponent_pass_logit_bias: float = 0.0,
     opponent_lora_calls: int = 0,
     opponent_total_latency_s: float = 0.0,
     use_double_dummy_result: bool = True,
@@ -306,6 +527,8 @@ def build_benchmark_result(
         "system_id": system_id,
         "adapter_uri": adapter_uri,
         "opponent_adapter_uri": opponent_adapter_uri,
+        "pass_logit_bias": float(pass_logit_bias),
+        "opponent_pass_logit_bias": float(opponent_pass_logit_bias),
         "boards": boards,
         "seed": seed,
         "use_double_dummy_result": use_double_dummy_result,
@@ -336,6 +559,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional local dir or gs:// PEFT adapter URI for Team B head-to-head.",
     )
     parser.add_argument("--system-id", default="21gf_gib")
+    parser.add_argument("--pass-logit-bias", type=float, default=0.0)
+    parser.add_argument("--opponent-pass-logit-bias", type=float, default=0.0)
+    parser.add_argument("--sweep-val-jsonl", default=None)
+    parser.add_argument(
+        "--sweep-biases",
+        default="0.0,0.25,0.5,0.75,1.0,1.25,1.5,1.75,2.0,2.25,2.5,2.75,3.0,3.25,3.5,3.75,4.0",
+    )
+    parser.add_argument("--sweep-batch-size", type=int, default=32)
+    parser.add_argument("--auto-select-bias", action="store_true", default=False)
     parser.add_argument("--boards", type=int, default=16)
     parser.add_argument("--seed", type=int, default=7001)
     parser.add_argument("--dds-worlds", type=int, default=12)
@@ -352,12 +584,63 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     work_dir = Path(args.output_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
-    predict_a, predict_b = _build_local_peft_predictors(
+    out_path = work_dir / "results"
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    model, tokenizer, has_opp, pass_ids = _load_peft_bundle(
         base_model=args.base_model,
         adapter_uri=args.adapter_uri,
         opponent_adapter_uri=args.opponent_adapter_uri,
         work_dir=work_dir,
         hf_token_secret=args.hf_token_secret,
+    )
+    team_a_bias = float(args.pass_logit_bias)
+    if args.sweep_val_jsonl:
+        biases = [float(x.strip()) for x in args.sweep_biases.split(",") if x.strip()]
+        t_sweep = time.perf_counter()
+        sweep_report = _run_pass_bias_sweep(
+            model=model,
+            tokenizer=tokenizer,
+            val_jsonl=args.sweep_val_jsonl,
+            work_dir=work_dir,
+            biases=biases,
+            pass_token_ids=pass_ids,
+            batch_size=args.sweep_batch_size,
+            adapter_name="team_a" if has_opp else None,
+        )
+        (out_path / "pass_bias_sweep.json").write_text(
+            json.dumps(sweep_report, indent=2) + "\n", encoding="utf-8"
+        )
+        print(
+            f"PASS_BIAS_SWEEP ({time.perf_counter() - t_sweep:.1f}s) best={json.dumps(sweep_report['best'])}",
+            flush=True,
+        )
+        if args.auto_select_bias:
+            team_a_bias = float(sweep_report["best"]["bias"])
+        if args.boards <= 0:
+            if args.gcs_output_uri:
+                _upload_dir_to_gcs(out_path, args.gcs_output_uri)
+            return 0
+
+    predict_a = _make_adapter_predictor(
+        model=model,
+        tokenizer=tokenizer,
+        adapter_name="team_a",
+        switch_adapter=has_opp,
+        pass_token_ids=pass_ids,
+        pass_logit_bias=team_a_bias,
+    )
+    predict_b = (
+        _make_adapter_predictor(
+            model=model,
+            tokenizer=tokenizer,
+            adapter_name="team_b",
+            switch_adapter=True,
+            pass_token_ids=pass_ids,
+            pass_logit_bias=float(args.opponent_pass_logit_bias),
+        )
+        if has_opp
+        else None
     )
     lora_client = LoRAAuctionStrategist(
         predict_fn=predict_a,
@@ -412,7 +695,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         f"Running {args.boards}-board duplicate IMP benchmark "
         f"(system={args.system_id}, seed={args.seed}, dds_worlds={args.dds_worlds}, "
-        f"team_a={args.adapter_uri}, team_b={args.opponent_adapter_uri or 'mock'}) ...",
+        f"team_a={args.adapter_uri} [pass_bias={team_a_bias}], "
+        f"team_b={args.opponent_adapter_uri or 'mock'} [pass_bias={args.opponent_pass_logit_bias}]) ...",
         flush=True,
     )
     t_match = time.perf_counter()
@@ -427,6 +711,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         system_id=args.system_id,
         adapter_uri=args.adapter_uri,
         opponent_adapter_uri=args.opponent_adapter_uri,
+        pass_logit_bias=team_a_bias,
+        opponent_pass_logit_bias=float(args.opponent_pass_logit_bias),
         boards=args.boards,
         seed=args.seed,
         lora_calls=lora_client.call_count,
@@ -437,8 +723,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         use_double_dummy_result=True,
     )
-    out_path = work_dir / "results"
-    out_path.mkdir(parents=True, exist_ok=True)
     (out_path / "duplicate_benchmark.json").write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
     )
