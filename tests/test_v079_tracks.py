@@ -10,8 +10,8 @@ from tenace.agent import TenaceAgent
 from tenace.cli import HeuristicMockModelClient, ModelProfile
 from tenace.domain.types import Seat, StrategyState
 from tenace.finetune.dataset import extract_pbn_bidding_examples
-from tenace.finetune.eval_duplicate import LoRAAuctionStrategist
-from tenace.finetune.train_lora import resolve_lora_target_modules
+from tenace.finetune.eval_duplicate import LoRAAuctionStrategist, build_benchmark_result
+from tenace.finetune.train_lora import resolve_lora_target_modules, select_device_map
 from tenace.harness.duplicate import DuplicateMatchRunner
 from tenace.layer3_rules import RuleDDSEvaluator
 from tenace.server import create_app
@@ -157,3 +157,41 @@ def test_lora_auction_strategist_converts_tenace_prompt_to_v2_and_returns_strate
     assert "HAND:S(4):KQ97 H(3):876 D(3):AK4 C(3):A52" in seen_prompts[0]
     assert "LAST:1NT" in seen_prompts[0]
     assert "PRT:1NT" in seen_prompts[0]
+
+
+def test_build_benchmark_result_matches_real_match_summary() -> None:
+    runner = DuplicateMatchRunner(tournament_seed=7001, use_double_dummy_result=True)
+    mock = HeuristicMockModelClient()
+
+    def make_bot(seat: Seat) -> TenaceAgent:
+        return TenaceAgent(
+            seat=seat,
+            strategist_client=mock,
+            evaluator_client=mock,
+            dds_evaluator=RuleDDSEvaluator(num_worlds=1, rng_seed=7 + int(seat)),
+            fast_auction=True,
+            max_play_replans=1,
+        )
+
+    summary = runner.play_match(team_a_factory=make_bot, team_b_factory=make_bot, num_boards=1)
+    payload = build_benchmark_result(
+        summary=summary,
+        system_id="21gf_gib",
+        adapter_uri="gs://bucket/adapters/run3a",
+        boards=1,
+        seed=7001,
+        lora_calls=4,
+        total_latency_s=0.5,
+    )
+    assert payload["team_a_total_imps"] == summary.total_imps_team_a
+    assert payload["team_b_total_imps"] == summary.total_imps_team_b
+    assert payload["mean_imp_per_board"] == round(summary.total_imps_team_a / 1, 3)
+    assert payload["avg_ms_per_bid"] == 125.0
+    assert len(payload["board_results"]) == 1
+    assert payload["telemetry"] == summary.telemetry
+
+
+def test_select_device_map_balances_across_multiple_gpus() -> None:
+    assert select_device_map(0) == "auto"
+    assert select_device_map(1) == "auto"
+    assert select_device_map(2) == "balanced"

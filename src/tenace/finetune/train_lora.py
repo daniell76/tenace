@@ -250,6 +250,11 @@ def _resolve_hf_token(secret_resource: str | None) -> str | None:
     return resp.payload.data.decode("utf-8").strip()
 
 
+def select_device_map(gpu_count: int) -> str:
+    """Distribute large checkpoints evenly across GPUs when multiple accelerators are visible."""
+    return "balanced" if gpu_count > 1 else "auto"
+
+
 def _load_model_for_lora(
     model_source: str,
     *,
@@ -260,11 +265,14 @@ def _load_model_for_lora(
     import torch
     import transformers
 
+    gpu_count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    device_map = select_device_map(gpu_count)
     common_kwargs: dict[str, Any] = {
-        "quantization_config": quant_cfg,
-        "device_map": "auto",
+        "device_map": device_map,
         "attn_implementation": attn_implementation,
     }
+    if quant_cfg is not None:
+        common_kwargs["quantization_config"] = quant_cfg
     if hf_token and not Path(model_source).exists():
         common_kwargs["token"] = hf_token
 
@@ -458,6 +466,13 @@ def train_lora_adapter(args: argparse.Namespace) -> dict[str, Any]:
         quant_cfg=quant_cfg,
         attn_implementation=args.attn_implementation,
     )
+    hf_map = getattr(model, "hf_device_map", None)
+    if isinstance(hf_map, dict):
+        counts: dict[str, int] = {}
+        for dev in hf_map.values():
+            key = str(dev)
+            counts[key] = counts.get(key, 0) + 1
+        print(f"Loaded hf_device_map module distribution: {counts}", flush=True)
 
     baseline_metrics: dict[str, Any] = {}
     if val_rows and args.baseline_eval_samples > 0:

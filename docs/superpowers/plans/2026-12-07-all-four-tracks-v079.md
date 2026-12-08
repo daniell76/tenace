@@ -9,7 +9,7 @@
 - Tighten `resolve_lora_target_modules` in `src/tenace/finetune/train_lora.py` to match `language_model.*(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))` so 3D fused `experts.down_proj` tensors on `gemma-4-26B-A4B-it` MoE are never targeted by PEFT.
 - Build `21gf_gib_v3` (`80,000` clean balanced `v2`-symbolic training turns + `2,308` held-out unseen Brill tournament val turns), upload to GCS, and submit BOTH **Run 3a (`gemma-4-E4B-it`, 80k)** and **Run 3b (`gemma-4-26B-A4B-it` MoE, 40k)** in parallel on `1× A100` each (`us-central1`).
 
-## Track 3 (Option 2): Live Duplicate Bridge IMP Benchmark of Run 2 Adapter (`v2-20261207-124744`)
+## Track 3 (Option 2): Live Duplicate Bridge IMP Benchmark of Run 2 Adapter (`<run2-adapter-id>`)
 - Add `src/tenace/finetune/eval_duplicate.py` + `LoRAAuctionStrategist` (wraps our `gemma-4-E4B-it` + PEFT `21gf_gib` adapter directly into `TenaceAgent(..., fast_auction=True)` using real C++ DDS!).
 - Also add `src/tenace/finetune/serve_lora.py` (native FastAPI multi-LoRA server compatible with `Gemma4ForConditionalGeneration` + PEFT, avoiding vLLM's current lack of multimodal Gemma 4 LoRA support).
 - Run a real **16-board Duplicate Bridge IMP match** on `1× A100` in Vertex AI comparing **`Tenace-Gemma4-LoRA-Run2`** vs **`Tenace-Baseline`** (and measuring exact ms/bid, illegal bid rate, and IMP/board on 16 unseen duplicate boards!).

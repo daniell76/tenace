@@ -187,7 +187,10 @@ def _build_local_peft_predictor(
         else adapter_uri
     )
 
-    tokenizer = AutoTokenizer.from_pretrained(model_src)
+    tok_kwargs: dict[str, Any] = {}
+    if hf_token and not Path(model_src).exists():
+        tok_kwargs["token"] = hf_token
+    tokenizer = AutoTokenizer.from_pretrained(model_src, **tok_kwargs)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -205,6 +208,8 @@ def _build_local_peft_predictor(
         attn_implementation=attn_implementation,
     )
     model = PeftModel.from_pretrained(base, adapter_src)
+    if hasattr(model, "config"):
+        model.config.use_cache = True
     model.eval()
     device = next(model.parameters()).device
 
@@ -236,6 +241,37 @@ def _build_local_peft_predictor(
         return str(tokenizer.decode(out_ids[0, in_len:], skip_special_tokens=True)).strip()
 
     return _predict
+
+
+def build_benchmark_result(
+    *,
+    summary: Any,
+    system_id: str,
+    adapter_uri: str,
+    boards: int,
+    seed: int,
+    lora_calls: int,
+    total_latency_s: float,
+    use_double_dummy_result: bool = True,
+) -> dict[str, Any]:
+    """Serialize a `MatchSummary` and LoRA timing counters into benchmark JSON."""
+    avg_ms = round(1000.0 * total_latency_s / lora_calls, 1) if lora_calls else 0.0
+    board_count = len(summary.boards)
+    mean_imp = round(summary.total_imps_team_a / board_count, 3) if board_count else 0.0
+    return {
+        "system_id": system_id,
+        "adapter_uri": adapter_uri,
+        "boards": boards,
+        "seed": seed,
+        "use_double_dummy_result": use_double_dummy_result,
+        "lora_calls": lora_calls,
+        "avg_ms_per_bid": avg_ms,
+        "team_a_total_imps": summary.total_imps_team_a,
+        "team_b_total_imps": summary.total_imps_team_b,
+        "mean_imp_per_board": mean_imp,
+        "telemetry": dict(summary.telemetry),
+        "board_results": [b.model_dump(mode="json") for b in summary.boards],
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -310,28 +346,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         tournament_seed=args.seed,
         use_double_dummy_result=True,
     )
+    print(
+        f"Running {args.boards}-board duplicate IMP benchmark "
+        f"(system={args.system_id}, seed={args.seed}, dds_worlds={args.dds_worlds}, "
+        f"adapter={args.adapter_uri}) ...",
+        flush=True,
+    )
+    t_match = time.perf_counter()
     summary = runner.play_match(
         team_a_factory=lora_team,
         team_b_factory=mock_team,
         num_boards=args.boards,
     )
-    avg_ms = (
-        round(1000.0 * lora_client.total_latency_s / lora_client.call_count, 1)
-        if lora_client.call_count
-        else 0.0
+    print(f"Completed {len(summary.boards)} boards in {time.perf_counter() - t_match:.1f}s.", flush=True)
+    result = build_benchmark_result(
+        summary=summary,
+        system_id=args.system_id,
+        adapter_uri=args.adapter_uri,
+        boards=args.boards,
+        seed=args.seed,
+        lora_calls=lora_client.call_count,
+        total_latency_s=lora_client.total_latency_s,
+        use_double_dummy_result=True,
     )
-    result = {
-        "system_id": args.system_id,
-        "adapter_uri": args.adapter_uri,
-        "boards": args.boards,
-        "seed": args.seed,
-        "use_double_dummy_result": True,
-        "lora_calls": lora_client.call_count,
-        "avg_ms_per_bid": avg_ms,
-        "team_a_total_imps": summary.total_imps,
-        "mean_imp_per_board": round(summary.mean_imp_per_board, 3),
-        "board_results": [b.model_dump(mode="json") for b in summary.board_results],
-    }
     out_path = work_dir / "results"
     out_path.mkdir(parents=True, exist_ok=True)
     (out_path / "duplicate_benchmark.json").write_text(
