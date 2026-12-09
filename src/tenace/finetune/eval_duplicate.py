@@ -498,6 +498,27 @@ def _build_local_peft_predictor(
     return pred_a
 
 
+class TimedStructuredClient:
+    """Thin latency/call-count wrapper around any Tenace `StructuredModelClient`."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.call_count = 0
+        self.total_latency_s = 0.0
+
+    def generate_structured(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        schema: type[T],
+    ) -> T:
+        t0 = time.perf_counter()
+        result = self._inner.generate_structured(system_prompt, user_prompt, schema)
+        self.total_latency_s += time.perf_counter() - t0
+        self.call_count += 1
+        return result
+
+
 def build_benchmark_result(
     *,
     summary: Any,
@@ -508,6 +529,8 @@ def build_benchmark_result(
     lora_calls: int,
     total_latency_s: float,
     opponent_adapter_uri: str | None = None,
+    opponent_model: str | None = None,
+    opponent_usage: dict[str, Any] | None = None,
     pass_logit_bias: float = 0.0,
     opponent_pass_logit_bias: float = 0.0,
     opponent_lora_calls: int = 0,
@@ -523,10 +546,11 @@ def build_benchmark_result(
     )
     board_count = len(summary.boards)
     mean_imp = round(summary.total_imps_team_a / board_count, 3) if board_count else 0.0
-    return {
+    payload: dict[str, Any] = {
         "system_id": system_id,
         "adapter_uri": adapter_uri,
         "opponent_adapter_uri": opponent_adapter_uri,
+        "opponent_model": opponent_model,
         "pass_logit_bias": float(pass_logit_bias),
         "opponent_pass_logit_bias": float(opponent_pass_logit_bias),
         "boards": boards,
@@ -542,6 +566,9 @@ def build_benchmark_result(
         "telemetry": dict(summary.telemetry),
         "board_results": [b.model_dump(mode="json") for b in summary.boards],
     }
+    if opponent_usage is not None:
+        payload["opponent_usage"] = dict(opponent_usage)
+    return payload
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -558,6 +585,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional local dir or gs:// PEFT adapter URI for Team B head-to-head.",
     )
+    parser.add_argument(
+        "--opponent-gemini-model",
+        default=None,
+        help="Optional Vertex Gemini model ID for Team B head-to-head (e.g. gemini-4-neon).",
+    )
+    parser.add_argument("--opponent-thinking-level", default="LOW")
+    parser.add_argument("--opponent-fallback-model", default="gemini-3.8-flash")
+    parser.add_argument("--opponent-evaluator-model", default="gemini-3.8-flash")
+    parser.add_argument("--opponent-gcp-project", default=None)
+    parser.add_argument("--opponent-gcp-location", default="global")
+    parser.add_argument("--opponent-timeout-s", type=float, default=25.0)
     parser.add_argument("--system-id", default="21gf_gib")
     parser.add_argument("--pass-logit-bias", type=float, default=0.0)
     parser.add_argument("--opponent-pass-logit-bias", type=float, default=0.0)
@@ -575,11 +613,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--gcs-output-uri", default=None)
     parser.add_argument("--hf-token-secret", default=None)
     args = parser.parse_args(argv)
+    if args.opponent_adapter_uri and args.opponent_gemini_model:
+        parser.error("Specify at most one of --opponent-adapter-uri or --opponent-gemini-model")
 
     from tenace.agent import TenaceAgent
     from tenace.cli import HeuristicMockModelClient
     from tenace.harness.duplicate import DuplicateMatchRunner
     from tenace.layer3_rules import RuleDDSEvaluator
+    from tenace.models.clients import ModelUsageTracker, VertexGeminiClient
     from tenace.skills import load_bidding_skill
 
     work_dir = Path(args.output_dir)
@@ -660,6 +701,47 @@ def main(argv: Sequence[str] | None = None) -> int:
     eval_client = HeuristicMockModelClient()
     card = load_bidding_skill(args.system_id).to_convention_card()
 
+    opp_strategist_client: Any = opp_lora_client if opp_lora_client is not None else play_client
+    opp_eval_client: Any = eval_client
+    opp_model_label: str | None = None
+    opp_usage_tracker: ModelUsageTracker | None = None
+    if args.opponent_gemini_model:
+        opp_usage_tracker = ModelUsageTracker()
+        opp_thinking = str(args.opponent_thinking_level).upper()
+        fallback_cli = (
+            VertexGeminiClient(
+                project=args.opponent_gcp_project,
+                location=args.opponent_gcp_location,
+                model=args.opponent_fallback_model,
+                thinking_level="LOW",
+                seed=args.seed,
+                usage_tracker=opp_usage_tracker,
+            )
+            if args.opponent_fallback_model
+            else None
+        )
+        raw_gemini = VertexGeminiClient(
+            project=args.opponent_gcp_project,
+            location=args.opponent_gcp_location,
+            model=args.opponent_gemini_model,
+            thinking_level=opp_thinking,  # type: ignore[arg-type]
+            seed=args.seed,
+            request_timeout_s=args.opponent_timeout_s,
+            fallback_client=fallback_cli,
+            usage_tracker=opp_usage_tracker,
+        )
+        opp_strategist_client = TimedStructuredClient(raw_gemini)
+        if args.opponent_evaluator_model:
+            opp_eval_client = VertexGeminiClient(
+                project=args.opponent_gcp_project,
+                location=args.opponent_gcp_location,
+                model=args.opponent_evaluator_model,
+                thinking_level="LOW",
+                seed=args.seed,
+                usage_tracker=opp_usage_tracker,
+            )
+        opp_model_label = f"{args.opponent_gemini_model}@{opp_thinking}"
+
     def lora_team(seat: Seat) -> TenaceAgent:
         return TenaceAgent(
             seat=seat,
@@ -677,9 +759,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     def opponent_team(seat: Seat) -> TenaceAgent:
         return TenaceAgent(
             seat=seat,
-            strategist_client=opp_lora_client if opp_lora_client is not None else play_client,
+            strategist_client=opp_strategist_client,
             play_strategist_client=play_client,
-            evaluator_client=eval_client,
+            evaluator_client=opp_eval_client,
             dds_evaluator=RuleDDSEvaluator(
                 num_worlds=args.dds_worlds, rng_seed=(args.seed * 37) + int(seat) + 100
             ),
@@ -692,11 +774,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         tournament_seed=args.seed,
         use_double_dummy_result=True,
     )
+    team_b_desc = opp_model_label or args.opponent_adapter_uri or "mock"
     print(
         f"Running {args.boards}-board duplicate IMP benchmark "
         f"(system={args.system_id}, seed={args.seed}, dds_worlds={args.dds_worlds}, "
         f"team_a={args.adapter_uri} [pass_bias={team_a_bias}], "
-        f"team_b={args.opponent_adapter_uri or 'mock'} [pass_bias={args.opponent_pass_logit_bias}]) ...",
+        f"team_b={team_b_desc} [pass_bias={args.opponent_pass_logit_bias}]) ...",
         flush=True,
     )
     t_match = time.perf_counter()
@@ -706,21 +789,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         num_boards=args.boards,
     )
     print(f"Completed {len(summary.boards)} boards in {time.perf_counter() - t_match:.1f}s.", flush=True)
+    opp_calls = int(getattr(opp_strategist_client, "call_count", 0))
+    opp_lat_s = float(getattr(opp_strategist_client, "total_latency_s", 0.0))
     result = build_benchmark_result(
         summary=summary,
         system_id=args.system_id,
         adapter_uri=args.adapter_uri,
         opponent_adapter_uri=args.opponent_adapter_uri,
+        opponent_model=opp_model_label,
+        opponent_usage=opp_usage_tracker.snapshot() if opp_usage_tracker is not None else None,
         pass_logit_bias=team_a_bias,
         opponent_pass_logit_bias=float(args.opponent_pass_logit_bias),
         boards=args.boards,
         seed=args.seed,
         lora_calls=lora_client.call_count,
         total_latency_s=lora_client.total_latency_s,
-        opponent_lora_calls=opp_lora_client.call_count if opp_lora_client is not None else 0,
-        opponent_total_latency_s=(
-            opp_lora_client.total_latency_s if opp_lora_client is not None else 0.0
-        ),
+        opponent_lora_calls=opp_calls,
+        opponent_total_latency_s=opp_lat_s,
         use_double_dummy_result=True,
     )
     (out_path / "duplicate_benchmark.json").write_text(
