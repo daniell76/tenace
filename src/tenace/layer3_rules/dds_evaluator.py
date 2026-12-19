@@ -34,10 +34,190 @@ from tenace.layer3_rules.tracker import trick_winner
 __all__ = [
     "RuleDDSEvaluator",
     "compute_mp_pairwise_evs",
+    "filter_play_dominance_candidates",
     "infer_symbolic_auction_constraints",
     "score_bridge_contract",
+    "select_deterministic_play_tiebreak",
     "solve_play_world_scores",
 ]
+
+
+def filter_play_dominance_candidates(
+    candidates: list[CandidateOption],
+    *,
+    led_suit: Suit | None,
+    dummy_cards_behind: list[int] | None = None,
+    played_cards: set[int] | None = None,
+    own_cards: list[int] | None = None,
+    trump_denom: int | None = None,
+    ev_tie_eps: float = 2.0,
+    honor_preserve_margin: float = 5.0,
+) -> list[CandidateOption]:
+    """Prune strictly dominated play candidates before tie-breaking or L2 evaluation.
+
+    1. Over-dummy honor conservation: when following suit with visible dummy still
+       to play behind us holding a strictly higher card in that suit, never spend
+       a higher card when a lower card in the same suit achieves equal/better DDS EV
+       (within `honor_preserve_margin`).
+    2. Master-winner discard protection: when discarding off-suit and non-master
+       discards tie in DDS EV (within `ev_tie_eps`), never pitch an established
+       master winner (all higher cards in that suit already played or in our hand).
+    """
+    if len(candidates) <= 1 or any(c.action >= NUM_CARDS for c in candidates):
+        return list(candidates)
+
+    result = list(candidates)
+
+    # 1) Over-dummy honor conservation (e.g., holding C:T73 in 3rd seat over dummy C:AK8)
+    if led_suit is not None and dummy_cards_behind:
+        dummy_suit_ranks = [
+            card_rank(c) for c in dummy_cards_behind if card_suit(c) == led_suit
+        ]
+        if dummy_suit_ranks:
+            max_dummy_rank = max(dummy_suit_ranks)
+            suit_cands = [
+                c
+                for c in result
+                if card_suit(c.action) == led_suit and math.isfinite(c.baseline_ev)
+            ]
+            if len(suit_cands) >= 2:
+                to_prune: set[int] = set()
+                for c in suit_cands:
+                    r_c = card_rank(c.action)
+                    # Only prune honors / tens (T, J, Q, K, A; rank >= 8) so low
+                    # attitude/count spot cards (2..9) remain available for signals.
+                    if r_c < 8 or r_c >= max_dummy_rank:
+                        continue
+                    for lo in suit_cands:
+                        if card_rank(lo.action) >= r_c:
+                            continue
+                        mp_ok = (
+                            c.make_prob is None
+                            or lo.make_prob is None
+                            or not math.isfinite(c.make_prob)
+                            or not math.isfinite(lo.make_prob)
+                            or float(lo.make_prob) >= float(c.make_prob) - 1e-9
+                        )
+                        if (
+                            mp_ok
+                            and float(lo.baseline_ev)
+                            >= float(c.baseline_ev) - honor_preserve_margin - 1e-9
+                        ):
+                            to_prune.add(c.action)
+                            break
+                if to_prune and len(to_prune) < len(result):
+                    result = [c for c in result if c.action not in to_prune]
+
+    # 2) Master-winner discard protection (off-suit discards only)
+    if led_suit is not None and all(card_suit(c.action) != led_suit for c in result):
+        played_or_own = set(played_cards or ()) | set(own_cards or ())
+        finite_evs = [float(c.baseline_ev) for c in result if math.isfinite(c.baseline_ev)]
+        finite_mps = [
+            float(c.make_prob)
+            for c in result
+            if c.make_prob is not None and math.isfinite(c.make_prob)
+        ]
+        if finite_evs:
+            best_ev = max(finite_evs)
+            best_mp = max(finite_mps) if finite_mps else None
+
+            def _is_established_master(card: int) -> bool:
+                s = card_suit(card)
+                r = card_rank(card)
+                if trump_denom is not None and trump_denom < 4 and int(s) == trump_denom:
+                    return True
+                return all(
+                    card_id(s, hr) in played_or_own for hr in range(r + 1, 13)
+                )
+
+            non_master_best = [
+                c
+                for c in result
+                if not _is_established_master(c.action)
+                and math.isfinite(c.baseline_ev)
+                and float(c.baseline_ev) >= best_ev - ev_tie_eps - 1e-9
+                and (
+                    best_mp is None
+                    or c.make_prob is None
+                    or not math.isfinite(c.make_prob)
+                    or float(c.make_prob) >= best_mp - 1e-9
+                )
+            ]
+            if non_master_best:
+                non_masters = [c for c in result if not _is_established_master(c.action)]
+                if non_masters:
+                    result = non_masters
+
+    return result
+
+
+def select_deterministic_play_tiebreak(
+    viable: list[CandidateOption],
+    *,
+    led_suit: Suit | None,
+    played_cards: set[int] | None = None,
+    own_cards: list[int] | None = None,
+    dummy_cards: list[int] | None = None,
+    trump_denom: int | None = None,
+    ev_tie_eps: float = 2.0,
+) -> int | None:
+    """Resolve unambiguous DDS-tied card plays deterministically (0 LLM calls).
+
+    Fires only when ALL surviving `viable` candidates lie within `ev_tie_eps`
+    of the best DDS EV and share the same `make_prob`, and either:
+      - All candidates share one single suit -> pick lowest rank (preserves honors/entries).
+      - All candidates are off-suit spot discards (rank <= 9, i.e., <= 7) -> pick lowest
+        spot from the weakest non-trump suit.
+    Returns None for genuinely contested multi-suit or honor-discard decisions.
+    """
+    del played_cards, dummy_cards
+    if not viable or any(c.action >= NUM_CARDS for c in viable):
+        return None
+    if len(viable) == 1:
+        return viable[0].action
+
+    finite_evs = [float(c.baseline_ev) for c in viable if math.isfinite(c.baseline_ev)]
+    if len(finite_evs) != len(viable):
+        return None
+    best_ev = max(finite_evs)
+    if any(float(c.baseline_ev) < best_ev - ev_tie_eps - 1e-9 for c in viable):
+        return None
+
+    mps = [
+        float(c.make_prob)
+        for c in viable
+        if c.make_prob is not None and math.isfinite(c.make_prob)
+    ]
+    if mps and (max(mps) - min(mps)) > 1e-9:
+        return None
+
+    suits = {card_suit(c.action) for c in viable}
+    if len(suits) == 1:
+        return min(viable, key=lambda c: card_rank(c.action)).action
+
+    # Off-suit spot-card discard tie: pitch lowest spot from weakest non-trump suit.
+    if (
+        led_suit is not None
+        and all(card_suit(c.action) != led_suit for c in viable)
+        and all(card_rank(c.action) <= 7 for c in viable)
+    ):
+        own_pool = list(own_cards or [c.action for c in viable])
+
+        def _discard_key(cand: CandidateOption) -> tuple[int, int, int, int]:
+            s = card_suit(cand.action)
+            is_trump = (
+                1
+                if (trump_denom is not None and trump_denom < 4 and int(s) == trump_denom)
+                else 0
+            )
+            suit_cards = [c for c in own_pool if card_suit(c) == s]
+            suit_hcp = hand_hcp(suit_cards)
+            max_r = max((card_rank(c) for c in suit_cards), default=0)
+            return (is_trump, suit_hcp, max_r, card_rank(cand.action))
+
+        return min(viable, key=_discard_key).action
+
+    return None
 
 
 def compute_mp_pairwise_evs(
@@ -748,6 +928,7 @@ def infer_symbolic_auction_constraints(
     non_pass_bid_seen: set[Seat] = set()
     last_contract_denom_by_side: dict[int, set[int]] = {0: set(), 1: set()}
     doubled_opening_seat: set[Seat] = set()
+    two_suiter_seats: set[Seat] = set()
     last_contract_bid: tuple[Seat, int, int] | None = None  # (seat, level, denom)
     passes_since_bid = 0
     side_has_contract_bid: dict[int, bool] = {0: False, 1: False}
@@ -910,6 +1091,9 @@ def infer_symbolic_auction_constraints(
             else:
                 open_seat, open_idx, open_lvl, open_denom = opening_bid
                 opp_side = 1 - side
+                open_is_precision, open_is_polish, _open_is_acol = _side_flags(
+                    open_seat.partnership
+                )
                 is_opp_cuebid = denom < 4 and denom in last_contract_denom_by_side[opp_side]
                 if level == 4 and denom == 4:
                     # 4NT keycard / quantitative slam bid
@@ -919,16 +1103,69 @@ def infer_symbolic_auction_constraints(
                     elif seat.partnership == open_seat.partnership:
                         min_hcp[seat] = max(min_hcp[seat], 13)
                 elif seat.partnership != open_seat.partnership:
+                    # Michaels cuebid (direct 2-level cuebid of opponent's natural 1-level suit)
+                    if (
+                        seat not in non_pass_bid_seen
+                        and is_opp_cuebid
+                        and level == 2
+                        and open_lvl == 1
+                        and open_denom < 4
+                        and denom == open_denom
+                        and not opener_side_bid_nt
+                        and not (open_denom == 0 and open_is_precision)
+                    ):
+                        min_hcp[seat] = max(min_hcp[seat], 5)
+                        if denom in (0, 1):
+                            min_len[seat][Suit.HEARTS] = max(
+                                min_len[seat].get(Suit.HEARTS, 0), 5
+                            )
+                            min_len[seat][Suit.SPADES] = max(
+                                min_len[seat].get(Suit.SPADES, 0), 5
+                            )
+                        elif denom == 2:
+                            min_len[seat][Suit.SPADES] = max(
+                                min_len[seat].get(Suit.SPADES, 0), 5
+                            )
+                        elif denom == 3:
+                            min_len[seat][Suit.HEARTS] = max(
+                                min_len[seat].get(Suit.HEARTS, 0), 5
+                            )
+                        two_suiter_seats.add(seat)
                     # First free defensive bid over opponent opening (also applies to passed hands!)
-                    if seat not in non_pass_bid_seen and not is_opp_cuebid:
+                    elif seat not in non_pass_bid_seen and not is_opp_cuebid:
                         if level == 1 and denom == 4:  # 1NT overcall
                             min_hcp[seat] = max(min_hcp[seat], 14)
                             max_hcp[seat] = min(max_hcp[seat], 18)
+                        elif (
+                            level == 2
+                            and denom == 4
+                            and open_lvl == 1
+                            and open_denom < 4
+                            and not opener_side_bid_nt
+                            and not (open_denom == 0 and open_is_precision)
+                        ):
+                            # Unusual 2NT two-suiter: 5+5+ in the two lowest unbid suits
+                            unbid_suits = [
+                                Suit(d)
+                                for d in (0, 1, 2, 3)
+                                if d not in last_contract_denom_by_side[opp_side]
+                            ]
+                            if len(unbid_suits) >= 2:
+                                min_hcp[seat] = max(min_hcp[seat], 5)
+                                min_len[seat][unbid_suits[0]] = max(
+                                    min_len[seat].get(unbid_suits[0], 0), 5
+                                )
+                                min_len[seat][unbid_suits[1]] = max(
+                                    min_len[seat].get(unbid_suits[1], 0), 5
+                                )
+                                two_suiter_seats.add(seat)
                         elif level == 1 and suit_enum is not None:
                             min_hcp[seat] = max(min_hcp[seat], 7)
                             min_len[seat][suit_enum] = max(min_len[seat].get(suit_enum, 0), 4)
                         elif level == 2 and suit_enum is not None and open_lvl == 1:
-                            if not (denom in (0, 1) and open_denom == 4):
+                            if seat.partner in two_suiter_seats:
+                                pass  # Preference over partner's 2-suiter (may be 2-3 cards)
+                            elif not (denom in (0, 1) and open_denom == 4):
                                 is_single_jump = open_denom < 4 and denom > open_denom and (
                                     last_contract_bid is not None and last_contract_bid[1] == 1 and last_contract_bid[2] < denom
                                 )
@@ -945,27 +1182,31 @@ def infer_symbolic_auction_constraints(
                                         min_len[seat].get(suit_enum, 0), 5
                                     )
                         elif level == 3 and suit_enum is not None and not opener_side_bid_nt:
-                            is_jump_overcall_3 = (
-                                open_lvl == 1
-                                and seat.partner not in doubled_opening_seat
-                                and last_contract_bid is not None
-                                and last_contract_bid[1] == 1
-                            )
-                            if is_jump_overcall_3:
-                                # Direct jump overcall to 3-level over 1X (e.g. 1S - 3H): 7+ card preempt!
-                                min_hcp[seat] = max(min_hcp[seat], 3)
-                                max_hcp[seat] = min(max_hcp[seat], 12)
-                                min_len[seat][suit_enum] = max(
-                                    min_len[seat].get(suit_enum, 0), 7
-                                )
+                            if seat.partner in two_suiter_seats:
+                                pass  # Forced preference over partner's Unusual 2NT / Michaels (e.g. 3S on J87)
                             else:
-                                # Advancing partner's takeout double / competitive 3-level bid
-                                min_len[seat][suit_enum] = max(min_len[seat].get(suit_enum, 0), 4)
+                                is_jump_overcall_3 = (
+                                    open_lvl == 1
+                                    and seat.partner not in doubled_opening_seat
+                                    and last_contract_bid is not None
+                                    and last_contract_bid[1] == 1
+                                )
+                                if is_jump_overcall_3:
+                                    # Direct jump overcall to 3-level over 1X (e.g. 1S - 3H): 7+ card preempt!
+                                    min_hcp[seat] = max(min_hcp[seat], 3)
+                                    max_hcp[seat] = min(max_hcp[seat], 12)
+                                    min_len[seat][suit_enum] = max(
+                                        min_len[seat].get(suit_enum, 0), 7
+                                    )
+                                else:
+                                    # Advancing partner's takeout double / competitive 3-level bid
+                                    min_len[seat][suit_enum] = max(min_len[seat].get(suit_enum, 0), 4)
                     elif (
                         level == 3
                         and suit_enum is not None
                         and not is_opp_cuebid
                         and not opener_side_bid_nt
+                        and seat.partner not in two_suiter_seats
                     ):
                         if open_seat.partner != seat and denom < 4:
                             min_len[seat][suit_enum] = max(min_len[seat].get(suit_enum, 0), 4)
@@ -984,6 +1225,17 @@ def infer_symbolic_auction_constraints(
                         if level == 1 and suit_enum is not None:
                             min_hcp[seat] = max(min_hcp[seat], 5)
                             min_len[seat][suit_enum] = max(min_len[seat].get(suit_enum, 0), 4)
+                        elif level == 2 and denom == 4 and not side_has_contract_bid[opp_side]:
+                            if open_denom in (0, 1):
+                                # Natural invitational 1m - 2NT (10-12 balanced)
+                                min_hcp[seat] = max(min_hcp[seat], 10)
+                                max_hcp[seat] = min(max_hcp[seat], 12)
+                            elif open_denom in (2, 3) and not is_acol:
+                                # Jacoby 2NT (GF 4+ trump support)
+                                min_hcp[seat] = max(min_hcp[seat], 12)
+                                min_len[seat][Suit(open_denom)] = max(
+                                    min_len[seat].get(Suit(open_denom), 0), 4
+                                )
                         elif level == 2 and suit_enum is not None and denom != open_denom and not is_opp_cuebid:
                             min_hcp[seat] = max(min_hcp[seat], 10 if (open_denom == 3 and denom == 2) else 9)
                             req_len = 5 if (open_denom == 3 and denom == 2 and not is_acol) else 4
@@ -1145,13 +1397,27 @@ class RuleDDSEvaluator:
                 if target != observer and target != visible_dummy:
                     l1_items.append((target, c))
 
+        is_play = state.current_phase() == 2
+        play_count = (
+            sum(
+                1
+                for e in state.full_history()[NUM_CARDS:]
+                if e.action < BIDDING_ACTION_BASE
+            )
+            if is_play
+            else 0
+        )
+        # Endgame L1 decay: once >= 28 cards (Tricks 8+) have been played, observed voids
+        # and exact symbolic auction bounds dominate stale Trick-1 L1 guesses.
+        if is_play and play_count >= 28 and symbolic_items:
+            l1_items = []
+
         if not symbolic_items and not l1_items:
             return [
                 state.resample_from_infostate(int(observer), self._rng.random)
                 for _ in range(desired)
             ]
 
-        is_play = state.current_phase() == 2
         if is_play:
             if visible_dummy is None:
                 max_attempts = max(desired * self.max_rejection_factor, min(desired * 64, 2400))
@@ -1161,13 +1427,14 @@ class RuleDDSEvaluator:
             max_attempts = desired * self.max_rejection_factor
 
         # Weight verified public-auction symbolic constraints strictly heavier than noisy L1
-        # HCP estimates (`0.35`) so an overtight L1 HCP guess (e.g. 19-22 when only 14 remain)
-        # can NEVER override a known suit length (e.g. 1S response = 4+ spades), while explicit
-        # L1 suit-length deductions (`max_suit_lengths` / `min_suit_lengths`, e.g. partner's
-        # singleton ruff switch) carry strong `1.25` weight so violating worlds never slip past
-        # Gumbel diversification!
-        l1_hcp_w = 0.35 if symbolic_items else 1.0
-        l1_suit_w = 1.25 if symbolic_items else 1.0
+        # estimates, and taper cached Trick-1 L1 weights on Tricks 6-7 (`play_count >= 20`)
+        # while keeping Tricks 1-5 singleton-ruff switches intact.
+        if is_play and play_count >= 20:
+            l1_hcp_w = 0.15 if symbolic_items else 0.35
+            l1_suit_w = 0.35 if symbolic_items else 0.50
+        else:
+            l1_hcp_w = 0.35 if symbolic_items else 1.0
+            l1_suit_w = 1.0 if symbolic_items else 1.0
         exact: list[pyspiel.State] = []
         near_matches: list[tuple[float, int, pyspiel.State]] = []
 
@@ -1306,8 +1573,14 @@ class RuleDDSEvaluator:
             and not any(c.action >= BIDDING_ACTION_BASE for c in candidates)
         ):
             play_count = sum(1 for e in state.full_history()[NUM_CARDS:] if e.action < BIDDING_ACTION_BASE)
-            if 0 < play_count < 16:
-                effective_worlds = min(self.num_worlds + 8, 24)
+            if play_count >= 28:
+                # Tricks 8-13: <= 6 cards per hand -> C++ DDS solves in <0.2ms/world.
+                effective_worlds = min(max(self.num_worlds * 3, 48), 48)
+            elif play_count >= 16:
+                # Tricks 5-7: <= 9 cards per hand -> C++ DDS solves in <1ms/world.
+                effective_worlds = min(max(self.num_worlds * 2, 32), 40)
+            elif play_count > 0:
+                effective_worlds = min(max(self.num_worlds + 8, 24), 32)
 
         if (
             target_worlds is None
@@ -1424,15 +1697,19 @@ class RuleDDSEvaluator:
             )
         return scored
 
-    def unique_viable_play_action(
+    def gate_viable_play_candidates(
         self,
         candidates: list[CandidateOption],
         *,
         scoring_mode: Literal["IMP", "MP"] = "IMP",
-    ) -> int | None:
-        """Return the sole legal action surviving both make_prob & EV blunder gates, or None."""
+        max_make_prob_drop: float | None = None,
+        max_ev_drop: float | None = None,
+        play_ev_weight: float | None = None,
+        play_ev_scale: float = 20.0,
+    ) -> list[CandidateOption]:
+        """Return play candidates surviving make_prob, EV blunder, and L2 reachability gates."""
         if len(candidates) <= 1:
-            return candidates[0].action if candidates else None
+            return list(candidates)
         probs = [
             c.make_prob
             for c in candidates
@@ -1440,11 +1717,14 @@ class RuleDDSEvaluator:
         ]
         if probs:
             best_prob = max(probs)
-            allowed_drop = (
-                self.mp_max_make_prob_drop
-                if scoring_mode == "MP"
-                else self.max_make_prob_drop
-            )
+            if max_make_prob_drop is not None:
+                allowed_drop = max_make_prob_drop
+            else:
+                allowed_drop = (
+                    self.mp_max_make_prob_drop
+                    if scoring_mode == "MP"
+                    else self.max_make_prob_drop
+                )
             threshold = best_prob - allowed_drop
             viable = [
                 c
@@ -1455,20 +1735,61 @@ class RuleDDSEvaluator:
             ]
         else:
             viable = list(candidates)
-        if len(viable) == 1:
-            return viable[0].action
-        if self.max_ev_drop is not None:
-            finite_evs = [float(c.baseline_ev) for c in viable if math.isfinite(c.baseline_ev)]
+        if len(viable) <= 1:
+            return viable
+        ev_drop = self.max_ev_drop if max_ev_drop is None else max_ev_drop
+        if ev_drop is not None:
+            finite_evs = [
+                float(c.baseline_ev) for c in viable if math.isfinite(c.baseline_ev)
+            ]
             if finite_evs:
-                ev_cutoff = max(finite_evs) - self.max_ev_drop - 1e-9
+                ev_cutoff = max(finite_evs) - ev_drop - 1e-9
                 gated = [
                     c
                     for c in viable
-                    if math.isfinite(c.baseline_ev) and float(c.baseline_ev) >= ev_cutoff
+                    if math.isfinite(c.baseline_ev)
+                    and float(c.baseline_ev) >= ev_cutoff
                 ]
-                if len(gated) == 1:
-                    return gated[0].action
-        return None
+                if gated:
+                    viable = gated
+        # Exact L2 mathematical reachability pruning: under linear blending
+        # `w_ev * (ev - ev_min) / denom + (1 - w_ev) * llm_score`, no candidate
+        # trailing `ev_max` by > ((1 - w_ev) / w_ev) * denom can ever win for any
+        # Layer-2 score in [0.0, 1.0].
+        if play_ev_weight is not None and 0.0 < play_ev_weight < 1.0 and len(viable) > 1:
+            finite_evs = [
+                float(c.baseline_ev) for c in viable if math.isfinite(c.baseline_ev)
+            ]
+            if len(finite_evs) == len(viable):
+                ev_min = min(finite_evs)
+                ev_max = max(finite_evs)
+                denom = max(ev_max - ev_min, max(1.0, float(play_ev_scale)))
+                max_l2_overturn = ((1.0 - play_ev_weight) / play_ev_weight) * denom
+                reachable = [
+                    c
+                    for c in viable
+                    if float(c.baseline_ev) >= ev_max - max_l2_overturn - 1e-9
+                ]
+                if reachable:
+                    viable = reachable
+        return viable
+
+    def unique_viable_play_action(
+        self,
+        candidates: list[CandidateOption],
+        *,
+        scoring_mode: Literal["IMP", "MP"] = "IMP",
+        max_make_prob_drop: float | None = None,
+        max_ev_drop: float | None = None,
+    ) -> int | None:
+        """Return the sole legal action surviving both make_prob & EV blunder gates, or None."""
+        gated = self.gate_viable_play_candidates(
+            candidates,
+            scoring_mode=scoring_mode,
+            max_make_prob_drop=max_make_prob_drop,
+            max_ev_drop=max_ev_drop,
+        )
+        return gated[0].action if len(gated) == 1 else None
 
     def select_guarded_action(
         self,
@@ -1485,6 +1806,8 @@ class RuleDDSEvaluator:
         play_ev_scale: float = 1.0,
         partner_winning_trick_card: int | None = None,
         overtake_ev_threshold: float = 15.0,
+        max_make_prob_drop_override: float | None = None,
+        max_ev_drop_override: float | None = None,
     ) -> int:
         if not candidates:
             raise ValueError("No legal candidates available")
@@ -1526,11 +1849,14 @@ class RuleDDSEvaluator:
         ]
         if probs:
             best_prob = max(probs)
-            allowed_drop = (
-                self.mp_max_make_prob_drop
-                if scoring_mode == "MP"
-                else self.max_make_prob_drop
-            )
+            if max_make_prob_drop_override is not None:
+                allowed_drop = max_make_prob_drop_override
+            else:
+                allowed_drop = (
+                    self.mp_max_make_prob_drop
+                    if scoring_mode == "MP"
+                    else self.max_make_prob_drop
+                )
             threshold = best_prob - allowed_drop
             viable = [
                 c
@@ -1547,12 +1873,15 @@ class RuleDDSEvaluator:
 
         # Exact-DDS EV blunder guard: even when make_prob ties (e.g., all options 0.0 down 1 vs down 3,
         # or all 1.0 making +1 vs +0), block card plays costing > max_ev_drop expected points.
-        if self.max_ev_drop is not None:
+        effective_ev_drop = (
+            self.max_ev_drop if max_ev_drop_override is None else max_ev_drop_override
+        )
+        if effective_ev_drop is not None:
             finite_viable_evs = [
                 float(c.baseline_ev) for c in viable if math.isfinite(c.baseline_ev)
             ]
             if finite_viable_evs:
-                ev_cutoff = max(finite_viable_evs) - self.max_ev_drop - 1e-9
+                ev_cutoff = max(finite_viable_evs) - effective_ev_drop - 1e-9
                 gated_viable = [
                     c
                     for c in viable

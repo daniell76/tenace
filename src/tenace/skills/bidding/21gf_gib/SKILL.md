@@ -1,7 +1,7 @@
 ---
 id: 21gf_gib
 name: GIB-BBO 2/1 GF (Brill Daily Card)
-version: "1.1"
+version: "1.2"
 description: BBO GIB 2/1 Game Forcing system matching GIB-BBO.bbsa (1M-1NT forcing, Cappelletti, Lebensohl, 1NT-2S MSS, 1NT-2NT Club Transfer, New Minor Forcing, RKCB 0314 + ROPI, GIB NT leads).
 nt_range: "15-17"
 slam_control: "RKCB 0314 (5C=0/3, 5D=1/4, 5H=2 no Q, 5S=2 w/ Q) + ROPI over Double"
@@ -55,3 +55,9 @@ opening_style: "5-card majors; 1C/1D 3+ cards; 1NT 15-17 including 5422 with 5-c
 - **Direct Takeout Double vs. Weak Two (`(2D/2H/2S)–X`):** Double an opponent's weak 2-bid directly for takeout holding `13+` HCP and `3+` cards in the unbid suits/majors rather than passing and guessing later.
 - **Reverse & Slam Singleton-Honor Valuation (`1C–1S–2H–2NT` / `1M–2H–3H`):** Devalue a bare singleton honor (`K`/`Q`/`J`) in partner's opened suit by `1–2` HCP — require `17+` working points to reverse (`2H` over `1C–1S`, else `2C`), and sign off in `4M` (not slam cuebid/`4NT`) on `15–16` HCP with a bare singleton honor in partner's first suit. After a reverse, treat partner's `2NT` as **Ingberman/Lebensohl weak (`0–7`)** — do NOT jump to `3NT` without `19+` balanced.
 - **Favorable-Vul Disruptive Overcalls (Non-Vul vs. Vul):** At favorable vulnerability, actively disrupt opponent 1-level openings with sound 6-card overcalls/preempts (`2D`/`2H`/`3S`) to consume bidding space rather than passing quietly.
+- **Jacoby `2NT` Opener Rebids (`1M–2NT`):** Over partner's Jacoby `2NT`, a **3-level new suit** shows shortness, **`3M` promises `18+` HCP with NO shortage**, **`3NT` shows `15–17` HCP with NO shortage**, and **`4M` shows minimum `12–14` with NO shortage**. Never bid `3S`/`3H` on a flat `15–17` hand (bid `3NT` so partner does not drive to slam off `AK`).
+- **Slam Sign-Off & RKCB `4/5` Commitment:** Once a major trump fit is agreed (e.g., `2NT–3C–3H–3S–...–5H`), ALWAYS respect partner's **`5M` sign-off** — NEVER pull `5H` into a 4–3 side-suit `6S`. Conversely, when YOU ask `4NT` RKCB and discover **4 of 5 keycards PLUS the trump Queen** (or a 10+ card fit), **bid `6M`** rather than signing off at `5M`.
+- **3-Level Restraint Over Weak Jumps, `2NT` Invites & Balancing `2M`:**
+  - Over `1H–(X)–3C` (partner's weak jump shift `7–10`), **Pass `3C`** with a minimum `12–14` HCP and only a **5-card** major — rebidding `3H` promises `6+` hearts and extra values (`14–16+`).
+  - Over `1m–2NT` (invitational `10–12`), **Pass `2NT`** holding a flat `12–13` HCP **`4-3-3-3`** hand (no 5-card suit or extra tens).
+  - Over partner's pass-out **balancing `2M`** (e.g., `1S–1NT–2C–P–P–2H`), **Pass** without extra values (`<= 11` HCP, balanced) rather than raising to the 3-level vulnerable.

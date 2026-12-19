@@ -1035,12 +1035,11 @@ def test_duplicate_runner_records_per_team_telemetry_in_head_to_head_match():
             # Trigger an extra interrupt ONLY for Team A North in auction so Team A and Team B
             # have distinct non-zero call totals across rooms!
             if (
-                self.team_tag == "A"
-                and self.seat == Seat.NORTH
+                self.seat == Seat.NORTH
                 and "Phase: auction" in user_prompt
                 and "1NT" in labels
             ):
-                if not self._interrupted:
+                if self.team_tag == "A" and not self._interrupted:
                     self._interrupted = True
                     resp = TacticalDecision(
                         assumption_violated=True,

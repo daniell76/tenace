@@ -23,6 +23,8 @@ from tenace.layer3_rules import (
     RuleDDSEvaluator,
     RuleFactTracker,
     collapse_equivalent_actions,
+    filter_play_dominance_candidates,
+    select_deterministic_play_tiebreak,
     trick_winner,
 )
 from tenace.models.clients import StructuredModelClient
@@ -333,11 +335,14 @@ class TenaceAgent:
             scoring_mode=self.scoring_mode,
         )
 
+        # Keep explicit high/low defensive spot-signal splits on Tricks 1-2 only
+        # (attitude/count on opening lead & Trick 2) so Tricks 3+ collapse equivalent
+        # spots cleanly and avoid redundant Layer-2 LLM latency on routine follows.
         is_defending_signal_spot = (
             facts.phase == "play"
             and facts.declarer is not None
             and self.seat.partnership != facts.declarer.partnership
-            and len(facts.played_cards) < 24
+            and len(facts.played_cards) < 8
             and (len(facts.played_cards) == 0 or (len(facts.played_cards) % 4) != 0)
         )
         is_opening_lead_spot = (
@@ -521,22 +526,79 @@ class TenaceAgent:
             scoring_mode=self.scoring_mode,
         )
 
-        # Post-dummy 0-LLM DDS fast path: once dummy is seen and Trick 2 has completed,
-        # if Layer-3 exact constrained DDS leaves literally ONE card passing BOTH
-        # `max_make_prob_drop` and `max_ev_drop`, no L2 option score can overturn it.
+        # Post-dummy play dominance filtering & 0-LLM DDS fast path:
+        # Once dummy is revealed, prune strictly dominated plays (crashing honors into
+        # visible dummy behind us; pitching established master winners on an EV tie),
+        # and from Trick 2 onwards (`len(played_cards) >= 4`) resolve unique DDS plays,
+        # single-suit ties, and non-master spot discards deterministically in 0 ms!
+        in_trick = (
+            facts.played_cards[(len(facts.played_cards) // 4) * 4 :]
+            if facts.phase == "play" and facts.played_cards
+            else []
+        )
+        led_suit = card_suit(in_trick[0]) if in_trick else None
+        is_defending_play = (
+            facts.phase == "play"
+            and facts.declarer is not None
+            and self.seat.partnership != facts.declarer.partnership
+        )
+        dummy_cards_behind: list[int] | None = None
+        if (
+            is_defending_play
+            and in_trick
+            and len(in_trick) < 3
+            and facts.dummy_seat is not None
+            and facts.dummy_cards
+        ):
+            if any(
+                Seat((int(self.seat) + offset) % 4) == facts.dummy_seat
+                for offset in range(1, 4 - len(in_trick))
+            ):
+                dummy_cards_behind = list(facts.dummy_cards)
+
+        post_dummy_ev_drop: float | None = None
+        if self.dds_evaluator.max_ev_drop is not None:
+            cap_ev = 25.0 if self.scoring_mode == "IMP" else 35.0
+            post_dummy_ev_drop = min(float(self.dds_evaluator.max_ev_drop), cap_ev)
+        post_dummy_mp_drop: float | None = None
+        if self.scoring_mode == "IMP" and self.dds_evaluator.max_make_prob_drop < 1.0:
+            post_dummy_mp_drop = min(float(self.dds_evaluator.max_make_prob_drop), 0.12)
+
+        if facts.phase == "play" and self._dummy_seen and len(facts.played_cards) >= 1:
+            scored_candidates = filter_play_dominance_candidates(
+                scored_candidates,
+                led_suit=led_suit,
+                dummy_cards_behind=dummy_cards_behind,
+                played_cards=set(facts.played_cards),
+                own_cards=list(facts.own_cards),
+                trump_denom=facts.trump_denom,
+            )
+
         if (
             facts.phase == "play"
-            and len(facts.played_cards) >= 8
+            and len(facts.played_cards) >= 4
             and self._dummy_seen
             and not strategy_updated_this_turn
         ):
-            unique_play = self.dds_evaluator.unique_viable_play_action(
+            viable_fast = self.dds_evaluator.gate_viable_play_candidates(
                 scored_candidates,
                 scoring_mode=self.scoring_mode,
+                max_make_prob_drop=post_dummy_mp_drop,
+                max_ev_drop=post_dummy_ev_drop,
+                play_ev_weight=0.92,
+                play_ev_scale=20.0,
             )
-            if unique_play is not None:
+            fast_pick = select_deterministic_play_tiebreak(
+                viable_fast,
+                led_suit=led_suit,
+                played_cards=set(facts.played_cards),
+                own_cards=list(facts.own_cards),
+                dummy_cards=list(facts.dummy_cards),
+                trump_denom=facts.trump_denom,
+            )
+            if fast_pick is not None:
                 self.forced_moves += 1
-                return unique_play
+                return fast_pick
 
         # Layer 2 Tactical Evaluation
         decision = self.evaluator.evaluate(
@@ -582,6 +644,15 @@ class TenaceAgent:
                 opponent_system_id=opp_system_id,
                 scoring_mode=self.scoring_mode,
             )
+            if facts.phase == "play" and self._dummy_seen and len(facts.played_cards) >= 1:
+                scored_candidates = filter_play_dominance_candidates(
+                    scored_candidates,
+                    led_suit=led_suit,
+                    dummy_cards_behind=dummy_cards_behind,
+                    played_cards=set(facts.played_cards),
+                    own_cards=list(facts.own_cards),
+                    trump_denom=facts.trump_denom,
+                )
             decision = self.evaluator.evaluate(
                 facts,
                 self.strategy,
@@ -622,10 +693,10 @@ class TenaceAgent:
                 phase="play",
                 scoring_mode=self.scoring_mode,
                 preferred_action=lead_pref,
-                play_preferred_ev_margin=45.0,
-                play_preferred_mp_margin=0.10,
-                play_ev_weight=0.55,
-                play_ev_scale=40.0,
+                play_preferred_ev_margin=20.0,
+                play_preferred_mp_margin=0.05,
+                play_ev_weight=0.78,
+                play_ev_scale=30.0,
             )
 
         partner_win_card = _partner_winning_trick_card(facts, self.seat)
@@ -634,7 +705,9 @@ class TenaceAgent:
             decision,
             phase="play",
             scoring_mode=self.scoring_mode,
-            play_ev_weight=0.82,
-            play_ev_scale=35.0,
+            play_ev_weight=0.92,
+            play_ev_scale=20.0,
             partner_winning_trick_card=partner_win_card,
+            max_make_prob_drop_override=post_dummy_mp_drop,
+            max_ev_drop_override=post_dummy_ev_drop,
         )
