@@ -133,6 +133,20 @@
               <input type="checkbox" id="four-color-toggle" checked />
               <span>4-Color Deck</span>
             </label>
+
+            <label class="toggle-chip" for="declare-north-toggle" title="Rotate table 180° when Partner North wins the auction">
+              <input type="checkbox" id="declare-north-toggle" checked />
+              <span>Declare for North</span>
+            </label>
+
+            <label class="toggle-chip" for="two-tap-toggle" title="1st click previews bid/card, 2nd click submits">
+              <input type="checkbox" id="two-tap-toggle" />
+              <span>2-Tap Confirm</span>
+            </label>
+
+            <button type="button" id="session-scorecard-btn" class="btn">
+              Scorecard (0)
+            </button>
           </div>
         </div>
 
@@ -158,6 +172,20 @@
                     <span id="turn-phase-pill" class="badge-tag">Phase: Auction</span>
                     <span id="turn-latency-pill" class="badge-tag">Last Step: —</span>
                   </div>
+                </div>
+
+                <div id="north-rotate-banner" class="north-rotate-banner" role="status" hidden>
+                  <span id="north-rotate-text">North Declares — Table rotated 180° so you declare North with South as Dummy.</span>
+                  <button type="button" id="north-rotate-dismiss-btn" class="btn">Got it</button>
+                </div>
+
+                <div id="claim-bar" class="claim-bar" role="region" aria-label="Double-Dummy Verified Claim" hidden>
+                  <div class="claim-bar-header">
+                    <strong id="claim-bar-title">Claim Remaining Tricks (DDS Verified)</strong>
+                    <button type="button" id="claim-close-btn" class="btn">Cancel</button>
+                  </div>
+                  <div id="claim-bar-choices" class="claim-bar-choices"></div>
+                  <div id="claim-bar-feedback" class="claim-bar-feedback" hidden></div>
                 </div>
 
                 <div class="compass-grid">
@@ -209,9 +237,14 @@
               <div id="play-tricks-panel" class="wood-card on-dark" hidden>
                 <div class="section-heading-row">
                   <h2 class="section-heading">Completed Tricks</h2>
-                  <button type="button" id="show-last-trick-btn" class="btn" disabled>
-                    Inspect Last Trick on Felt
-                  </button>
+                  <div class="play-panel-actions">
+                    <button type="button" id="claim-btn" class="btn btn-brass" disabled>
+                      Claim Tricks
+                    </button>
+                    <button type="button" id="show-last-trick-btn" class="btn" disabled>
+                      Inspect Last Trick on Felt
+                    </button>
+                  </div>
                 </div>
                 <div id="trick-history-list" class="trick-history-list"></div>
               </div>
@@ -220,6 +253,15 @@
 
           <!-- Right Rail: Glass-Box AI Strategist & Model Configurator -->
           <aside class="inspector-rail" aria-label="AI Glass-Box Strategist and Model Profile">
+            <div id="session-scorecard-panel" class="wood-card on-dark" hidden>
+              <div class="section-heading-row">
+                <h2 class="section-heading">Session Scorecard</h2>
+                <button type="button" id="session-scorecard-close-btn" class="btn">Hide</button>
+              </div>
+              <div id="session-kpi-strip" class="session-kpi-strip"></div>
+              <div id="session-sparkline" class="session-sparkline" aria-label="Cumulative vs Par IMP trend"></div>
+              <div id="session-scorecard-table" class="session-scorecard-table"></div>
+            </div>
             <div class="wood-card">
               <div class="section-heading-row">
                 <h2 class="section-heading">Board Telemetry</h2>

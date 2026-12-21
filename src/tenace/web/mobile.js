@@ -2,10 +2,10 @@
 
 (() => {
   /* ==========================================================================
-     Constants & Pure Bridge Helpers
+     Constants & Pure Bridge / Xinrui v2 Helpers (Exported for Node TDD!)
      ========================================================================== */
   const STORAGE_MATCH_KEY = "tenace_mobile_match_v1";
-  const STORAGE_PREFS_KEY = "tenace_mobile_prefs_v1";
+  const STORAGE_PREFS_KEY = "tenace_mobile_prefs_v2";
 
   const SYSTEM_OPTIONS = [
     { id: "ccba", label: "CCBA (2/1 Game Forcing)", enabled: true },
@@ -91,11 +91,33 @@
     };
   }
 
-  function sortHandCards(cards, fourColor) {
-    const suitOrder = fourColor
-      ? { S: 0, H: 1, D: 2, C: 3 }
-      : { S: 0, H: 1, C: 2, D: 3 };
-    return [...cards].sort((a, b) => {
+  /**
+   * Compass orientation mapping:
+   * - Default ("SOUTH"): bottom=S, top=N, left=W, right=E
+   * - Rotated ("NORTH", 北家做庄): bottom=N, top=S, left=E, right=W
+   */
+  function getCompassMapping(viewerSeat) {
+    if (viewerSeat === "NORTH") {
+      return { bottom: "NORTH", top: "SOUTH", left: "EAST", right: "WEST" };
+    }
+    return { bottom: "SOUTH", top: "NORTH", left: "WEST", right: "EAST" };
+  }
+
+  /**
+   * Xinrui-style suit ordering: trump leftmost with alternating red/black colors.
+   */
+  function getSuitOrderArray(fourColor, trump = null) {
+    if (trump === "D") return ["D", "S", "H", "C"];
+    if (trump === "H") return ["H", "S", "D", "C"];
+    if (trump === "C") return ["C", "D", "S", "H"];
+    if (trump === "S") return ["S", "H", "C", "D"];
+    return fourColor ? ["S", "H", "D", "C"] : ["S", "H", "C", "D"];
+  }
+
+  function sortHandCards(cards, fourColor, trump = null) {
+    const arr = getSuitOrderArray(fourColor, trump);
+    const suitOrder = { [arr[0]]: 0, [arr[1]]: 1, [arr[2]]: 2, [arr[3]]: 3 };
+    return [...(cards || [])].sort((a, b) => {
       const pa = parseCard(a);
       const pb = parseCard(b);
       if (suitOrder[pa.suit] !== suitOrder[pb.suit]) {
@@ -103,6 +125,163 @@
       }
       return pb.weight - pa.weight;
     });
+  }
+
+  /**
+   * Hide illegal lower contract levels (just like Xinrui's expanded bidding overlay).
+   */
+  function visibleBidLevels(legalActions) {
+    let minLevel = 8;
+    for (const act of legalActions || []) {
+      const lbl = typeof act === "string" ? act : act?.label || "";
+      if (/^[1-7](C|D|H|S|NT)$/i.test(lbl)) {
+        const lvl = Number.parseInt(lbl[0], 10);
+        if (lvl < minLevel) minLevel = lvl;
+      }
+    }
+    if (minLevel > 7) return [];
+    const levels = [];
+    for (let l = minLevel; l <= 7; l += 1) levels.push(l);
+    return levels;
+  }
+
+  /**
+   * Contextual CCBA / 2/1 GF bid meaning hint for 1st-tap tooltip (提示).
+   */
+  function getBidMeaningHint(callLabel, auctionCalls = [], systemId = "ccba") {
+    const call = String(callLabel || "").trim();
+    const sysTag = String(systemId || "ccba").toUpperCase();
+    if (call === "Pass") return `${sysTag} · Pass — no further call`;
+    if (call === "Dbl") return `${sysTag} · Double — takeout / negative / penalty depending on auction`;
+    if (call === "RDbl") return `${sysTag} · Redouble — SOS / strength showing 10+ HCP`;
+
+    const nonPass = (auctionCalls || []).filter((c) => c.label !== "Pass");
+    const lastNonPass = nonPass.length > 0 ? nonPass[nonPass.length - 1] : null;
+    const isOpening = nonPass.length === 0;
+    const partnerOpened1NT =
+      nonPass.length === 1 &&
+      lastNonPass.label === "1NT" &&
+      (lastNonPass.seat === "NORTH" || !lastNonPass.seat);
+
+    if (isOpening) {
+      const openingHints = {
+        "1C": "1♣ · 3+ clubs, 12–21 HCP (natural)",
+        "1D": "1♦ · 3+ diamonds (usually 4+), 12–21 HCP",
+        "1H": "1♥ · 5+ hearts, 12–21 HCP",
+        "1S": "1♠ · 5+ spades, 12–21 HCP",
+        "1NT": "1NT · 15–17 HCP balanced (may hold 5M)",
+        "2C": "2♣ · Strong artificial forcing (22+ HCP or 9+ tricks)",
+        "2D": "2♦ · Weak Two (6♦, 5–10 HCP)",
+        "2H": "2♥ · Weak Two (6♥, 5–10 HCP)",
+        "2S": "2♠ · Weak Two (6♠, 5–10 HCP)",
+        "2NT": "2NT · 20–21 HCP balanced",
+        "3NT": "3NT · Gambling / solid minor suit",
+      };
+      if (openingHints[call]) return `${sysTag} · ${openingHints[call]}`;
+      if (/^3[CDHS]$/.test(call)) return `${sysTag} · ${formatCallPlain(call)} Preempt (7-card suit, 5–10 HCP)`;
+      if (/^4[HS]$/.test(call)) return `${sysTag} · ${formatCallPlain(call)} Preemptive game (8-card major)`;
+    }
+
+    if (partnerOpened1NT) {
+      const ntResp = {
+        "2C": "2♣ · Stayman — asks partner for a 4-card major (8+ HCP)",
+        "2D": "2♦ · Jacoby Transfer → shows 5+ ♥",
+        "2H": "2♥ · Jacoby Transfer → shows 5+ ♠",
+        "2S": "2♠ · Minor-suit transfer / club relay",
+        "2NT": "2NT · Invitational (8–9 HCP balanced)",
+        "3NT": "3NT · To play (10–15 HCP balanced)",
+        "4D": "4♦ · Texas Transfer → 4♥",
+        "4H": "4♥ · Texas Transfer → 4♠",
+        "4NT": "4NT · Quantitative slam invite (16–17 HCP)",
+      };
+      if (ntResp[call]) return `${sysTag} · ${ntResp[call]}`;
+    }
+
+    if (call === "4NT") return `${sysTag} · 4NT RKCB 1430 (keycard ask) or quantitative`;
+    const lvl = call.slice(0, 1);
+    const denom = call.slice(1).toUpperCase();
+    const meta = SUIT_META[denom];
+    if (meta) {
+      return `${sysTag} · ${lvl}${meta.symbol} (${meta.name}) — tap again to confirm`;
+    }
+    return `${sysTag} · ${call}`;
+  }
+
+  /**
+   * Build Xinrui-style SVG cumulative IMP or MP% sparkline across boards 1..totalBoards.
+   */
+  function buildSparklineSvg(results, totalBoards, scoring = "IMP") {
+    const n = Math.max(2, totalBoards || 8);
+    const w = 320;
+    const h = 76;
+    const padX = 18;
+    const padY = 12;
+    const sorted = [...(results || [])].sort((a, b) => a.boardNumber - b.boardNumber);
+
+    const pts = [];
+    if (scoring === "IMP") {
+      let cum = 0;
+      pts.push({ xIdx: 0, val: 0, label: "Start" });
+      for (const r of sorted) {
+        if (r.vsParImp == null) continue;
+        cum += r.vsParImp;
+        pts.push({ xIdx: r.boardNumber, val: cum, label: `B${r.boardNumber}` });
+      }
+    } else {
+      for (const r of sorted) {
+        if (r.estMpPct == null) continue;
+        pts.push({ xIdx: r.boardNumber, val: r.estMpPct, label: `B${r.boardNumber}` });
+      }
+    }
+
+    const baseVal = scoring === "IMP" ? 0 : 50;
+    const vals = pts.map((p) => p.val).concat([baseVal]);
+    const minV = scoring === "IMP" ? Math.min(-4, ...vals) : 0;
+    const maxV = scoring === "IMP" ? Math.max(4, ...vals) : 100;
+    const span = Math.max(1, maxV - minV);
+
+    const mapX = (xIdx) => padX + (xIdx / n) * (w - padX * 2);
+    const mapY = (v) => padY + ((maxV - v) / span) * (h - padY * 2);
+    const zeroY = mapY(baseVal).toFixed(1);
+
+    const polyPoints = pts.map((p) => `${mapX(p.xIdx).toFixed(1)},${mapY(p.val).toFixed(1)}`).join(" ");
+    const latestVal = pts.length ? pts[pts.length - 1].val : baseVal;
+    const strokeCol = latestVal >= baseVal ? "#7ae5a6" : "#ff9a9a";
+
+    const circles = pts
+      .filter((p) => p.xIdx > 0)
+      .map((p) => {
+        const cx = mapX(p.xIdx).toFixed(1);
+        const cy = mapY(p.val).toFixed(1);
+        const fill = p.val >= baseVal ? "#7ae5a6" : "#ff9a9a";
+        return `<circle cx="${cx}" cy="${cy}" r="3.4" fill="${fill}" stroke="#0b261c" stroke-width="1.2" />`;
+      })
+      .join("");
+
+    // Unplayed board guide dots along baseline
+    const playedSet = new Set(pts.map((p) => p.xIdx));
+    const guideDots = [];
+    for (let b = 1; b <= n; b += 1) {
+      if (!playedSet.has(b)) {
+        guideDots.push(`<circle cx="${mapX(b).toFixed(1)}" cy="${zeroY}" r="2" fill="rgba(235,214,168,0.28)" />`);
+      }
+    }
+
+    const topLbl = scoring === "IMP" ? `+${Math.round(maxV)}` : "100%";
+    const midLbl = scoring === "IMP" ? "0" : "50%";
+    const botLbl = scoring === "IMP" ? `${Math.round(minV)}` : "0%";
+
+    return `
+      <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" role="img" aria-label="Match trend chart">
+        <line x1="${padX}" y1="${zeroY}" x2="${w - padX}" y2="${zeroY}" stroke="rgba(235,214,168,0.28)" stroke-dasharray="3,3" stroke-width="1" />
+        <text x="2" y="13" fill="rgba(183,203,189,0.72)" font-size="8.5" font-family="monospace">${topLbl}</text>
+        <text x="2" y="${Number(zeroY) + 3}" fill="rgba(183,203,189,0.58)" font-size="8.5" font-family="monospace">${midLbl}</text>
+        <text x="2" y="${h - 4}" fill="rgba(183,203,189,0.72)" font-size="8.5" font-family="monospace">${botLbl}</text>
+        ${guideDots.join("")}
+        ${pts.length >= 2 ? `<polyline fill="none" stroke="${strokeCol}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${polyPoints}" />` : ""}
+        ${circles}
+      </svg>
+    `;
   }
 
   function formatCallHtml(callLabel) {
@@ -133,6 +312,12 @@
     const meta = SUIT_META[contract.trump] || SUIT_META.NT;
     const dec = SEAT_SHORT[contract.declarer] || "";
     return `${contract.level}${meta.symbol}${contract.doubled || ""} ${dec}`;
+  }
+
+  function formatContractBadgeHtml(contract) {
+    if (!contract || !contract.level || !contract.trump) return "PASS";
+    const meta = SUIT_META[contract.trump] || SUIT_META.NT;
+    return `<span class="${meta.cls}">${contract.level}${meta.symbol}</span>${escapeHtml(contract.doubled || "")}`;
   }
 
   function formatContractHtml(contract) {
@@ -172,10 +357,42 @@
     return groups;
   }
 
+  function computeShapeText(cards) {
+    const g = groupCardsBySuit(cards);
+    return `${g.S.length}-${g.H.length}-${g.D.length}-${g.C.length}`;
+  }
+
+  const exportedHelpers = {
+    escapeHtml,
+    scoreDiffToImps,
+    scoreDiffToEstMpPct,
+    parseCard,
+    getCompassMapping,
+    getSuitOrderArray,
+    sortHandCards,
+    visibleBidLevels,
+    getBidMeaningHint,
+    buildSparklineSvg,
+    formatCallPlain,
+    formatContractShort,
+    formatContractOutcome,
+    computeShapeText,
+  };
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = exportedHelpers;
+  }
+
+  if (typeof document === "undefined" || typeof window === "undefined") {
+    return;
+  }
+
   /* ==========================================================================
      App State & Persistence
      ========================================================================== */
   let prefs = {
+    declareForNorth: true,
+    suitZoomPicker: true,
     fourColor: true,
     twoTapConfirm: true,
     autoPlaySingleton: true,
@@ -188,13 +405,24 @@
     seed: randomMatchSeed(),
   };
 
-  let match = null; // { seed, totalBoards, scoring, system, currentBoard, actionHistory, results, seatStrategies, boardNotes }
+  let match = null;
   let tableState = null;
-  let pendingSelection = null; // { kind: "card"|"bid", value: string, actionId: number, label: string }
+  let viewerSeat = "SOUTH"; // flips to "NORTH" when North declares & prefs.declareForNorth
+  let rotationPromptedForBoard = null; // boardNumber once 北家做庄 dialog confirmed
+  let pendingSelection = null; // { kind: "card"|"bid", value, display }
+  let openBottomZoomSuit = null; // "S"|"H"|"D"|"C" when bottom suit-zoom picker open
+  let openDummySpreadSuit = null; // "S"|"H"|"D"|"C" when top dummy suit spread open
+  let peekingAuctionTable = false; // user tapped "Peek Table" during bid overlay
+  let autoClaimOffer = null; // { remainingTricks, maxClaimable } when all remaining guaranteed
+  let selectedClaimTricks = 0;
+  let claimTerminalRecord = null; // when board ended via accepted Claim
+  let awaitingTapContinue = false; // end-of-board table reveal before Board Result modal
+  let skillCache = {};
+
   let trickPauseTimer = null;
   let autoPlayTimer = null;
   let autoPlayingCardLabel = null;
-  let displayedCompletedTrick = null; // shown briefly for 950ms right when trick 4 finishes
+  let displayedCompletedTrick = null;
   let activeRunToken = 0;
   let activeAbort = null;
   let botThinkingSeat = null;
@@ -206,12 +434,14 @@
       const raw = localStorage.getItem(STORAGE_PREFS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
+        prefs.declareForNorth = parsed.declareForNorth !== false;
+        prefs.suitZoomPicker = parsed.suitZoomPicker !== false;
         prefs.fourColor = parsed.fourColor !== false;
         prefs.twoTapConfirm = parsed.twoTapConfirm !== false;
         prefs.autoPlaySingleton = parsed.autoPlaySingleton !== false;
       }
     } catch (_) {
-      /* ignore storage errors */
+      /* ignore */
     }
     applyPrefsToDom();
   }
@@ -228,12 +458,17 @@
   function applyPrefsToDom() {
     document.body.classList.toggle("four-color", prefs.fourColor);
     document.body.classList.toggle("two-color", !prefs.fourColor);
-    const fcEl = document.getElementById("pref-four-color");
-    const ttEl = document.getElementById("pref-two-tap");
-    const asEl = document.getElementById("pref-auto-singleton");
-    if (fcEl) fcEl.checked = prefs.fourColor;
-    if (ttEl) ttEl.checked = prefs.twoTapConfirm;
-    if (asEl) asEl.checked = prefs.autoPlaySingleton;
+    const map = [
+      ["pref-declare-north", prefs.declareForNorth],
+      ["pref-suit-zoom", prefs.suitZoomPicker],
+      ["pref-four-color", prefs.fourColor],
+      ["pref-two-tap", prefs.twoTapConfirm],
+      ["pref-auto-singleton", prefs.autoPlaySingleton],
+    ];
+    for (const [id, val] of map) {
+      const el = document.getElementById(id);
+      if (el) el.checked = val;
+    }
   }
 
   function loadSavedMatch() {
@@ -251,29 +486,17 @@
   function saveMatch() {
     if (!match) return;
     try {
-      localStorage.setItem(
-        STORAGE_MATCH_KEY,
-        JSON.stringify({
-          ...match,
-          updatedAt: Date.now(),
-        })
-      );
-    } catch (_) {
-      /* ignore */
-    }
-  }
-
-  function clearSavedMatch() {
-    try {
-      localStorage.removeItem(STORAGE_MATCH_KEY);
+      localStorage.setItem(STORAGE_MATCH_KEY, JSON.stringify({ ...match, updatedAt: Date.now() }));
     } catch (_) {
       /* ignore */
     }
   }
 
   /* ==========================================================================
-     API Helpers
+     API & DOM Utilities
      ========================================================================== */
+  const $ = (id) => document.getElementById(id);
+
   async function apiJson(url, options = {}) {
     const res = await fetch(url, {
       credentials: "same-origin",
@@ -295,18 +518,12 @@
       data = { detail: text };
     }
     if (!res.ok) {
-      const msg = data.detail || data.error || `HTTP ${res.status}`;
-      const err = new Error(msg);
+      const err = new Error(data.detail || data.error || `HTTP ${res.status}`);
       err.status = res.status;
       throw err;
     }
     return data;
   }
-
-  /* ==========================================================================
-     DOM Utilities & Toasts
-     ========================================================================== */
-  const $ = (id) => document.getElementById(id);
 
   function showToast(msg, ms = 2200) {
     const el = $("toast");
@@ -333,7 +550,7 @@
         return;
       }
     } catch (_) {
-      /* fallback below */
+      /* fallback */
     }
     const ta = document.createElement("textarea");
     ta.value = text;
@@ -366,6 +583,7 @@
   function showLobbyScreen() {
     abortInFlight();
     closeAllModals();
+    closeDrawer();
     const saved = loadSavedMatch();
     const resumeBox = $("resume-box");
     if (saved && saved.results && saved.results.length < saved.totalBoards) {
@@ -374,26 +592,44 @@
     } else {
       resumeBox.classList.add("hidden");
     }
-
-    // Show iOS install hint only when not already standalone
     const isStandalone =
       window.matchMedia("(display-mode: standalone)").matches ||
       window.navigator.standalone === true;
     $("install-hint").classList.toggle("hidden", isStandalone);
-
     showScreen("lobby");
   }
 
   function closeAllModals() {
     for (const id of [
+      "rotate-modal",
+      "claim-modal",
+      "ccba-modal",
       "board-result-modal",
       "scorecard-modal",
-      "auction-modal",
-      "last-trick-modal",
       "menu-modal",
     ]) {
-      $(id).classList.add("hidden");
+      $(id)?.classList.add("hidden");
     }
+  }
+
+  function openDrawer() {
+    if (!tableState) return;
+    closeSuitPickers();
+    renderDrawerContents();
+    $("xinrui-drawer-backdrop").classList.remove("hidden");
+    $("xinrui-drawer").classList.remove("hidden");
+  }
+
+  function closeDrawer() {
+    $("xinrui-drawer-backdrop")?.classList.add("hidden");
+    $("xinrui-drawer")?.classList.add("hidden");
+  }
+
+  function closeSuitPickers() {
+    openBottomZoomSuit = null;
+    openDummySpreadSuit = null;
+    $("suit-zoom-sheet")?.classList.add("hidden");
+    $("dummy-spread-bar")?.classList.add("hidden");
   }
 
   function abortInFlight() {
@@ -414,36 +650,7 @@
     displayedCompletedTrick = null;
     botThinkingSeat = null;
     pendingSelection = null;
-  }
-
-  /* ==========================================================================
-     Bidding Pad Static Build
-     ========================================================================== */
-  function initBiddingPad() {
-    const grid = $("bidding-levels-grid");
-    grid.innerHTML = "";
-    for (let level = 1; level <= 7; level += 1) {
-      for (const denom of BID_DENOMS) {
-        const call = `${level}${denom}`;
-        const meta = SUIT_META[denom];
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "bid-chip";
-        btn.dataset.call = call;
-        btn.innerHTML = `<span class="${meta.cls}">${level}${meta.symbol}</span>`;
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          onBidChipTap(call);
-        });
-        grid.appendChild(btn);
-      }
-    }
-    document.querySelectorAll("#bidding-pad .bidding-specials .bid-chip").forEach((btn) => {
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        onBidChipTap(btn.dataset.call);
-      });
-    });
+    closeSuitPickers();
   }
 
   function initSystemSelector() {
@@ -462,6 +669,17 @@
   /* ==========================================================================
      Match Lifecycle & Core Game Loop
      ========================================================================== */
+  function resetBoardUiFlags() {
+    viewerSeat = "SOUTH";
+    rotationPromptedForBoard = null;
+    peekingAuctionTable = false;
+    autoClaimOffer = null;
+    claimTerminalRecord = null;
+    awaitingTapContinue = false;
+    closeSuitPickers();
+    closeDrawer();
+  }
+
   function startNewMatch() {
     const seed = parseSeed($("seed-input").value);
     $("seed-input").value = String(seed);
@@ -476,6 +694,7 @@
       seatStrategies: {},
       boardNotes: [],
     };
+    resetBoardUiFlags();
     saveMatch();
     closeAllModals();
     showScreen("table");
@@ -488,11 +707,8 @@
       showLobbyScreen();
       return;
     }
-    match = {
-      seatStrategies: {},
-      boardNotes: [],
-      ...saved,
-    };
+    match = { seatStrategies: {}, boardNotes: [], ...saved };
+    resetBoardUiFlags();
     closeAllModals();
     showScreen("table");
     loadCurrentBoardState();
@@ -501,6 +717,7 @@
   function advanceToNextBoard() {
     if (!match) return;
     closeAllModals();
+    closeDrawer();
     if (match.currentBoard >= match.totalBoards) {
       openScorecardModal(true);
       return;
@@ -509,6 +726,7 @@
     match.actionHistory = [];
     match.seatStrategies = {};
     match.boardNotes = [];
+    resetBoardUiFlags();
     saveMatch();
     loadCurrentBoardState();
   }
@@ -516,12 +734,39 @@
   function restartCurrentBoard() {
     if (!match) return;
     closeAllModals();
+    closeDrawer();
     match.actionHistory = [];
     match.seatStrategies = {};
     match.boardNotes = [];
     match.results = match.results.filter((r) => r.boardNumber !== match.currentBoard);
+    resetBoardUiFlags();
     saveMatch();
     loadCurrentBoardState();
+  }
+
+  function isHumanControlTurn(state) {
+    if (!state || state.phase === "terminal") return false;
+    return state.current_player === viewerSeat;
+  }
+
+  function canHumanClaim(state) {
+    if (!state || state.phase !== "play" || !state.contract || claimTerminalRecord) return false;
+    if (state.contract.declarer !== viewerSeat) return false;
+    const rem = 13 - (state.completed_tricks?.length || 0);
+    return rem >= 1;
+  }
+
+  async function fetchStateForViewer(revealAll = false) {
+    return apiJson("/v1/table/state", {
+      method: "POST",
+      body: JSON.stringify({
+        tournament_seed: match.seed,
+        board_number: match.currentBoard,
+        action_history: match.actionHistory,
+        viewer_seat: viewerSeat,
+        reveal_all: revealAll,
+      }),
+    });
   }
 
   async function loadCurrentBoardState({ prevCompletedCount = null } = {}) {
@@ -532,16 +777,7 @@
     renderTable();
 
     try {
-      const state = await apiJson("/v1/table/state", {
-        method: "POST",
-        body: JSON.stringify({
-          tournament_seed: match.seed,
-          board_number: match.currentBoard,
-          action_history: match.actionHistory,
-          viewer_seat: "SOUTH",
-          reveal_all: false,
-        }),
-      });
+      const state = await fetchStateForViewer(false);
       if (myToken !== activeRunToken) return;
       await onTableStateUpdated(state, myToken, prevCompletedCount);
     } catch (err) {
@@ -553,8 +789,31 @@
   async function onTableStateUpdated(nextState, myToken, prevCompletedCount) {
     tableState = nextState;
     pendingSelection = null;
+    closeSuitPickers();
 
-    // Detect newly completed 4-card trick so player clearly sees trick 4 & winner!
+    // Check for 北家做庄 — North Declares rotation!
+    if (
+      prefs.declareForNorth &&
+      nextState.phase === "play" &&
+      nextState.contract &&
+      nextState.contract.declarer === "NORTH" &&
+      viewerSeat !== "NORTH"
+    ) {
+      viewerSeat = "NORTH";
+      const rotatedState = await fetchStateForViewer(false);
+      if (myToken !== activeRunToken) return;
+      tableState = rotatedState;
+
+      if (rotationPromptedForBoard !== match.currentBoard) {
+        rotationPromptedForBoard = match.currentBoard;
+        renderTable();
+        openRotateModal(rotatedState.contract, myToken);
+        return; // resumes play loop when user taps "Continue & Declare"
+      }
+      nextState = rotatedState;
+    }
+
+    // Detect newly completed 4-card trick so player sees card 4 & winner
     const completedLen = nextState.completed_tricks ? nextState.completed_tricks.length : 0;
     if (
       prevCompletedCount !== null &&
@@ -568,23 +827,32 @@
           trickPauseTimer = null;
           displayedCompletedTrick = null;
           resolve();
-        }, 950);
+        }, 900);
       });
       if (myToken !== activeRunToken) return;
     }
 
+    await continuePlayLoop(nextState, myToken);
+  }
+
+  async function continuePlayLoop(nextState, myToken) {
+    if (myToken !== activeRunToken) return;
+    tableState = nextState;
     renderTable();
 
     if (nextState.phase === "terminal") {
-      await handleBoardTerminal(myToken);
+      autoClaimOffer = null;
+      await handleBoardTerminal(myToken, null);
       return;
     }
 
-    // Human turn when current_player === "SOUTH" (includes playing Dummy NORTH when South declares!)
-    if (nextState.current_player === "SOUTH") {
+    if (isHumanControlTurn(nextState)) {
       botThinkingSeat = null;
-      // Xinrui-style Auto-Play Singleton: when only 1 legal card can be played in this trick
-      // (either from South's hand or Dummy North under South's control), play automatically!
+      if (nextState.phase === "auction") {
+        peekingAuctionTable = false;
+      }
+
+      // Xinrui Auto-Play Singletons
       if (
         prefs.autoPlaySingleton &&
         nextState.phase === "play" &&
@@ -599,15 +867,67 @@
           autoPlayingCardLabel = null;
           if (myToken !== activeRunToken) return;
           commitHumanAction(soleLabel);
-        }, 260);
+        }, 250);
         return;
       }
+
+      // Auto-check if all remaining tricks are guaranteed in endgame (<= 6 tricks left, trick start)
+      if (
+        canHumanClaim(nextState) &&
+        (nextState.current_trick?.length || 0) === 0 &&
+        13 - (nextState.completed_tricks?.length || 0) <= 6
+      ) {
+        checkEndgameAutoClaim(myToken);
+      } else {
+        autoClaimOffer = null;
+      }
+
       renderTable();
       return;
     }
 
-    // Otherwise Bot acts automatically
+    autoClaimOffer = null;
     await runBotTurn(nextState.current_player, myToken);
+  }
+
+  async function checkEndgameAutoClaim(myToken) {
+    if (!match || !tableState) return;
+    try {
+      const resp = await apiJson("/v1/table/claim", {
+        method: "POST",
+        body: JSON.stringify({
+          tournament_seed: match.seed,
+          board_number: match.currentBoard,
+          action_history: match.actionHistory,
+          claimer_seat: viewerSeat,
+          claimed_tricks: null,
+        }),
+      });
+      if (myToken !== activeRunToken) return;
+      if (resp.all_remaining_guaranteed && resp.remaining_tricks >= 2) {
+        autoClaimOffer = {
+          remainingTricks: resp.remaining_tricks,
+          maxClaimable: resp.max_claimable_remaining,
+        };
+      } else {
+        autoClaimOffer = null;
+      }
+      renderTable();
+    } catch (_) {
+      /* non-fatal */
+    }
+  }
+
+  function openRotateModal(contract, resumeToken) {
+    $("rotate-contract-badge").innerHTML = formatContractBadgeHtml(contract);
+    $("rotate-modal").classList.remove("hidden");
+    const btn = $("rotate-confirm-btn");
+    btn.onclick = () => {
+      $("rotate-modal").classList.add("hidden");
+      if (resumeToken === activeRunToken && tableState) {
+        continuePlayLoop(tableState, resumeToken);
+      }
+    };
   }
 
   async function runBotTurn(seat, myToken) {
@@ -618,8 +938,6 @@
 
     const controller = new AbortController();
     activeAbort = controller;
-
-    // Brief organic pacing on forced moves so table feels natural (not jarring)
     const seatIdx = Math.max(0, SEATS.indexOf(seat));
     const stepSeed = (match.seed * 31 + match.currentBoard * 7 + seatIdx) & 0x7fffffff;
 
@@ -659,16 +977,7 @@
       match.actionHistory.push(resp.action_label);
       saveMatch();
 
-      const nextState = await apiJson("/v1/table/state", {
-        method: "POST",
-        body: JSON.stringify({
-          tournament_seed: match.seed,
-          board_number: match.currentBoard,
-          action_history: match.actionHistory,
-          viewer_seat: "SOUTH",
-          reveal_all: false,
-        }),
-      });
+      const nextState = await fetchStateForViewer(false);
       if (myToken !== activeRunToken) return;
       await onTableStateUpdated(nextState, myToken, prevCompleted);
     } catch (err) {
@@ -683,12 +992,13 @@
   }
 
   async function commitHumanAction(actionLabel) {
-    if (!match || !tableState || tableState.current_player !== "SOUTH") return;
+    if (!match || !tableState || !isHumanControlTurn(tableState)) return;
     if (displayedCompletedTrick || autoPlayingCardLabel) return;
     haptic(14);
 
     const prevCompleted = tableState.completed_tricks ? tableState.completed_tricks.length : 0;
     pendingSelection = null;
+    closeSuitPickers();
     match.actionHistory.push(actionLabel);
     saveMatch();
 
@@ -697,21 +1007,11 @@
     renderTable();
 
     try {
-      const nextState = await apiJson("/v1/table/state", {
-        method: "POST",
-        body: JSON.stringify({
-          tournament_seed: match.seed,
-          board_number: match.currentBoard,
-          action_history: match.actionHistory,
-          viewer_seat: "SOUTH",
-          reveal_all: false,
-        }),
-      });
+      const nextState = await fetchStateForViewer(false);
       if (myToken !== activeRunToken) return;
       await onTableStateUpdated(nextState, myToken, prevCompleted);
     } catch (err) {
       if (myToken !== activeRunToken) return;
-      // Roll back if rejected
       match.actionHistory.pop();
       saveMatch();
       showToast(err.message || "Illegal move");
@@ -720,66 +1020,84 @@
   }
 
   /* ==========================================================================
-     Xinrui 2-Tap Interaction Handlers (Cards & Bids)
+     Xinrui Suit-First Zoom Picker & Bidding Handlers
      ========================================================================== */
   function isActionLegal(label) {
-    if (!tableState || tableState.current_player !== "SOUTH") return false;
+    if (!tableState || !isHumanControlTurn(tableState)) return false;
     return (tableState.legal_actions || []).some((a) => a.label === label);
   }
 
-  function onCardTap(cardLabel) {
-    if (!tableState || tableState.phase !== "play" || tableState.current_player !== "SOUTH") {
-      return;
-    }
+  function onBottomCardTap(cardLabel) {
+    if (!tableState || tableState.phase !== "play" || !isHumanControlTurn(tableState)) return;
     if (displayedCompletedTrick) {
       dismissTrickPauseNow();
       return;
     }
     if (autoPlayingCardLabel) return;
-    if (!isActionLegal(cardLabel)) return;
 
+    const suit = parseCard(cardLabel).suit;
+    if (prefs.suitZoomPicker) {
+      const myCards = tableState.hands?.[viewerSeat] || [];
+      const legalInSuit = myCards.filter((c) => parseCard(c).suit === suit && isActionLegal(c));
+      if (legalInSuit.length === 0) return;
+      if (legalInSuit.length === 1 && !prefs.twoTapConfirm) {
+        commitHumanAction(legalInSuit[0]);
+        return;
+      }
+      haptic(8);
+      openBottomZoomSuit = suit;
+      openDummySpreadSuit = null;
+      renderSuitZoomSheet();
+      return;
+    }
+
+    if (!isActionLegal(cardLabel)) return;
     if (!prefs.twoTapConfirm) {
       commitHumanAction(cardLabel);
       return;
     }
-
     if (pendingSelection && pendingSelection.kind === "card" && pendingSelection.value === cardLabel) {
       commitHumanAction(cardLabel);
       return;
     }
-
     haptic(8);
-    const parsed = parseCard(cardLabel);
-    pendingSelection = {
-      kind: "card",
-      value: cardLabel,
-      display: `${parsed.symbol}${parsed.displayRank}`,
-    };
+    const p = parseCard(cardLabel);
+    pendingSelection = { kind: "card", value: cardLabel, display: `${p.symbol}${p.displayRank}` };
     renderTable();
   }
 
-  function onBidChipTap(callLabel) {
-    if (!tableState || tableState.phase !== "auction" || tableState.current_player !== "SOUTH") {
+  function onDummySuitColTap(suit) {
+    if (!tableState || tableState.phase !== "play" || !isHumanControlTurn(tableState)) return;
+    const dummySeat = tableState.contract?.dummy;
+    if (!dummySeat || tableState.acting_hand !== dummySeat) return;
+    const dummyCards = tableState.hands?.[dummySeat] || [];
+    const legalInSuit = dummyCards.filter((c) => parseCard(c).suit === suit && isActionLegal(c));
+    if (legalInSuit.length === 0) return;
+
+    if (legalInSuit.length === 1 && !prefs.twoTapConfirm) {
+      commitHumanAction(legalInSuit[0]);
       return;
     }
+    haptic(8);
+    openDummySpreadSuit = suit;
+    openBottomZoomSuit = null;
+    renderDummySpreadBar();
+  }
+
+  function onBidChipTap(callLabel) {
+    if (!tableState || tableState.phase !== "auction" || !isHumanControlTurn(tableState)) return;
     if (!isActionLegal(callLabel)) return;
 
     if (!prefs.twoTapConfirm) {
       commitHumanAction(callLabel);
       return;
     }
-
     if (pendingSelection && pendingSelection.kind === "bid" && pendingSelection.value === callLabel) {
       commitHumanAction(callLabel);
       return;
     }
-
     haptic(8);
-    pendingSelection = {
-      kind: "bid",
-      value: callLabel,
-      display: formatCallPlain(callLabel),
-    };
+    pendingSelection = { kind: "bid", value: callLabel, display: formatCallPlain(callLabel) };
     renderTable();
   }
 
@@ -792,37 +1110,123 @@
   }
 
   /* ==========================================================================
-     Board Terminal + Fair-Play Post-Board Double-Dummy Par Computation
+     Verified Double-Dummy Claim (摊牌)
      ========================================================================== */
-  async function handleBoardTerminal(myToken) {
-    if (!match || !tableState || !tableState.terminal_result) return;
-    const term = tableState.terminal_result;
+  function openClaimModal(preselectRemaining = null) {
+    if (!tableState || !canHumanClaim(tableState)) {
+      showToast("Claim is available when you are declaring.");
+      return;
+    }
+    closeDrawer();
+    closeSuitPickers();
+    const rem = 13 - (tableState.completed_tricks?.length || 0);
+    selectedClaimTricks = preselectRemaining != null ? Math.min(rem, preselectRemaining) : rem;
+    $("claim-kicker").textContent = `${formatContractShort(tableState.contract)} · ${rem} tricks left`;
+    $("claim-desc").textContent = `Choose how many of the remaining ${rem} trick${rem === 1 ? "" : "s"} you claim. Verified instantly by double-dummy solver.`;
+    $("claim-feedback").classList.add("hidden");
+    renderClaimPicker(rem);
+    $("claim-modal").classList.remove("hidden");
+  }
 
-    // Fetch full 4-hand reveal AND exact DD Par (ONLY after terminal!)
-    let revealedState = tableState;
+  function renderClaimPicker(rem) {
+    const picker = $("claim-picker");
+    picker.innerHTML = "";
+    for (let k = rem; k >= 0; k -= 1) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `claim-num-btn${k === selectedClaimTricks ? " is-selected" : ""}`;
+      btn.textContent = k === rem ? `All (${k})` : String(k);
+      btn.addEventListener("click", () => {
+        selectedClaimTricks = k;
+        $("claim-feedback").classList.add("hidden");
+        renderClaimPicker(rem);
+      });
+      picker.appendChild(btn);
+    }
+  }
+
+  async function submitClaim() {
+    if (!match || !tableState) return;
+    const btn = $("claim-submit-btn");
+    const fb = $("claim-feedback");
+    btn.disabled = true;
+    btn.textContent = "Verifying…";
+    fb.classList.add("hidden");
     try {
-      revealedState = await apiJson("/v1/table/state", {
+      const resp = await apiJson("/v1/table/claim", {
         method: "POST",
         body: JSON.stringify({
           tournament_seed: match.seed,
           board_number: match.currentBoard,
           action_history: match.actionHistory,
-          viewer_seat: "SOUTH",
-          reveal_all: true,
+          claimer_seat: viewerSeat,
+          claimed_tricks: selectedClaimTricks,
         }),
       });
-    } catch (_) {
-      /* fallback to current state */
-    }
-    if (myToken !== activeRunToken) return;
+      if (!resp.accepted) {
+        fb.textContent = resp.reason || "Claim rejected by double-dummy defense.";
+        fb.classList.remove("hidden");
+        if (typeof resp.max_claimable_remaining === "number") {
+          selectedClaimTricks = resp.max_claimable_remaining;
+          renderClaimPicker(resp.remaining_tricks);
+        }
+        return;
+      }
 
-    // Record provisional result immediately so modal pops open cleanly
+      // Claim accepted! Transition smoothly to terminal + tap-anywhere reveal!
+      $("claim-modal").classList.add("hidden");
+      autoClaimOffer = null;
+      activeRunToken += 1;
+      const myToken = activeRunToken;
+      tableState = {
+        ...tableState,
+        phase: "terminal",
+        current_player: null,
+        acting_hand: null,
+        ns_tricks: resp.terminal_result.ns_tricks,
+        ew_tricks: resp.terminal_result.ew_tricks,
+        hands: resp.remaining_hands || tableState.hands,
+        initial_hands: resp.initial_hands,
+        legal_actions: [],
+        terminal_result: resp.terminal_result,
+      };
+      showToast(resp.reason, 2200);
+      await handleBoardTerminal(myToken, resp);
+    } catch (err) {
+      fb.textContent = err.message || "Could not verify claim.";
+      fb.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Submit Claim";
+    }
+  }
+
+  /* ==========================================================================
+     Board Terminal + Tap-to-Continue Reveal + Exact DD Par
+     ========================================================================== */
+  async function handleBoardTerminal(myToken, claimResp) {
+    if (!match || !tableState || !tableState.terminal_result) return;
+    const term = tableState.terminal_result;
+
+    let initialHands = claimResp?.initial_hands || tableState.initial_hands || null;
+    if (!initialHands) {
+      try {
+        const revealed = await fetchStateForViewer(true);
+        if (myToken !== activeRunToken) return;
+        initialHands = revealed.initial_hands || null;
+      } catch (_) {
+        /* fallback */
+      }
+    }
+
     const existingIdx = match.results.findIndex((r) => r.boardNumber === match.currentBoard);
     const record = {
       boardNumber: match.currentBoard,
       nsVul: tableState.ns_vulnerable,
       ewVul: tableState.ew_vulnerable,
+      contract: tableState.contract,
       contractShort: formatContractShort(tableState.contract),
+      declarerShort: SEAT_SHORT[tableState.contract?.declarer] || "—",
       outcomeText: formatContractOutcome(tableState.contract, term.ns_tricks, term.ew_tricks),
       nsScore: term.ns_score,
       ewScore: term.ew_score,
@@ -831,15 +1235,18 @@
       ddTricks: null,
       vsParImp: null,
       estMpPct: null,
-      initialHands: revealedState.initial_hands || null,
+      initialHands,
     };
     if (existingIdx >= 0) match.results[existingIdx] = record;
     else match.results.push(record);
+    claimTerminalRecord = record;
     saveMatch();
 
-    openBoardResultModal(record);
+    // Xinrui-style gentle end-of-board reveal ("Tap anywhere for Result")
+    awaitingTapContinue = true;
+    renderTable();
 
-    // Compute exact WBF Double-Dummy Par in background (~250ms) and update modal + scorecard live
+    // Compute DD Par immediately in background so it's ready the instant user taps!
     try {
       const par = await apiJson("/v1/table/par", {
         method: "POST",
@@ -856,16 +1263,26 @@
       record.vsParImp = scoreDiffToImps(diff);
       record.estMpPct = scoreDiffToEstMpPct(diff);
       saveMatch();
-      updateBoardResultModalPar(record);
+      if (!$("board-result-modal").classList.contains("hidden")) {
+        updateBoardResultModalPar(record);
+      }
     } catch (_) {
-      $("res-par-score").textContent = "—";
-      $("res-par-contract").textContent = "Unavailable";
-      $("res-metric-value").textContent = "—";
+      /* ignore */
     }
   }
 
+  function handleTapContinueToResult() {
+    if (!awaitingTapContinue) return;
+    awaitingTapContinue = false;
+    renderTable();
+    const rec =
+      claimTerminalRecord ||
+      (match?.results || []).find((r) => r.boardNumber === match?.currentBoard);
+    if (rec) openBoardResultModal(rec);
+  }
+
   /* ==========================================================================
-     Rendering — Table, Cards, Bidding Box, Trick Compass
+     Rendering — Compass, 4-Column Dummy, Suit-Zoom, Bidding Overlay, Drawer
      ========================================================================== */
   function computeFanMetrics(count, isDummy) {
     const containerWidth = Math.min(window.innerWidth || 390, 540) - 24;
@@ -873,25 +1290,25 @@
       ? count >= 11 ? 50 : count >= 8 ? 54 : 58
       : count >= 11 ? 58 : count >= 8 ? 64 : 68;
     const baseH = Math.round(baseW * (isDummy ? 1.42 : 1.48));
-    if (count <= 1) {
-      return { w: baseW, h: baseH, overlap: 0 };
-    }
+    if (count <= 1) return { w: baseW, h: baseH, overlap: 0 };
     const maxStep = Math.floor((containerWidth - baseW) / (count - 1));
     const minStep = isDummy ? 20 : 23;
     const step = Math.min(baseW + 6, Math.max(minStep, maxStep));
     return { w: baseW, h: baseH, overlap: step - baseW };
   }
 
-  function renderCardFan(container, cards, { interactive, legalSet, isDummy }) {
-    const sorted = sortHandCards(cards || [], prefs.fourColor);
+  function renderCardFan(container, cards, { interactive, legalSet, isDummy, trump }) {
+    const sorted = sortHandCards(cards || [], prefs.fourColor, trump);
     const { w, h, overlap } = computeFanMetrics(sorted.length, isDummy);
     container.innerHTML = "";
+    const n = sorted.length;
 
     sorted.forEach((cardLabel, idx) => {
       const parsed = parseCard(cardLabel);
       const isLegal = interactive && legalSet.has(cardLabel);
       const isSelected =
         interactive &&
+        !prefs.suitZoomPicker &&
         pendingSelection &&
         pendingSelection.kind === "card" &&
         pendingSelection.value === cardLabel;
@@ -903,6 +1320,15 @@
       if (!interactive) btn.classList.add("is-passive");
       else if (!isLegal) btn.classList.add("is-disabled");
       if (isSelected) btn.classList.add("is-selected");
+
+      // Graceful Xinrui arch on bottom fan!
+      if (!isDummy && n > 2) {
+        const norm = (idx / (n - 1)) * 2 - 1; // -1 .. +1
+        const rotDeg = norm * Math.min(11, n * 0.9);
+        const arcY = norm * norm * Math.min(11, n * 0.85);
+        btn.style.setProperty("--arc-rot", `${rotDeg.toFixed(1)}deg`);
+        btn.style.setProperty("--arc-y", `${arcY.toFixed(1)}px`);
+      }
 
       btn.style.setProperty(isDummy ? "--dummy-w" : "--card-w", `${w}px`);
       btn.style.setProperty(isDummy ? "--dummy-h" : "--card-h", `${h}px`);
@@ -926,18 +1352,157 @@
       if (interactive && isLegal) {
         btn.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          onCardTap(cardLabel);
+          if (isDummy) {
+            onDummySuitColTap(parsed.suit);
+          } else {
+            onBottomCardTap(cardLabel);
+          }
         });
       }
       container.appendChild(btn);
     });
   }
 
-  function renderSideDummyColumn(seatName, cards, hcp) {
-    const prefix = seatName === "WEST" ? "west" : "east";
-    $(`${prefix}-dummy-hcp`).textContent = hcp != null ? `${hcp} HCP` : "";
-    const container = $(`${prefix}-dummy-cards`);
-    const sorted = sortHandCards(cards || [], prefs.fourColor);
+  function renderTopDummyColumns(container, cards, { interactive, legalSet, trump }) {
+    const order = getSuitOrderArray(prefs.fourColor, trump);
+    const groups = groupCardsBySuit(cards || []);
+    container.innerHTML = "";
+
+    for (const suit of order) {
+      const list = groups[suit];
+      if (!list || list.length === 0) continue;
+      const hasLegal = interactive && list.some((c) => legalSet.has(c.raw));
+      const colBtn = document.createElement("button");
+      colBtn.type = "button";
+      colBtn.className = "dummy-suit-col";
+      if (!interactive) colBtn.classList.add("is-passive-col");
+      else if (hasLegal) colBtn.classList.add("is-legal-col");
+      else colBtn.classList.add("is-dim-col");
+      colBtn.disabled = interactive && !hasLegal;
+      colBtn.setAttribute("aria-label", `${SUIT_META[suit].name} (${list.length} cards)`);
+
+      list.forEach((c, idx) => {
+        const isLast = idx === list.length - 1;
+        const cardEl = document.createElement("div");
+        cardEl.className = `dummy-col-card ${c.cls}${isLast ? " is-bottom-card" : ""}`;
+        if (isLast) {
+          cardEl.innerHTML = `
+            <div class="dcc-top-row">
+              <span class="dcc-rank">${escapeHtml(c.displayRank)}</span>
+              <span class="dcc-pip">${c.symbol}</span>
+            </div>
+            <span class="dcc-big-pip">${c.symbol}</span>
+          `;
+        } else {
+          cardEl.innerHTML = `
+            <span class="dcc-rank">${escapeHtml(c.displayRank)}</span>
+            <span class="dcc-pip">${c.symbol}</span>
+          `;
+        }
+        colBtn.appendChild(cardEl);
+      });
+
+      if (interactive && hasLegal) {
+        colBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          onDummySuitColTap(suit);
+        });
+      }
+      container.appendChild(colBtn);
+    }
+  }
+
+  function renderSuitZoomSheet() {
+    if (!openBottomZoomSuit || !tableState) {
+      $("suit-zoom-sheet").classList.add("hidden");
+      return;
+    }
+    const myCards = tableState.hands?.[viewerSeat] || [];
+    const groups = groupCardsBySuit(myCards);
+    const list = groups[openBottomZoomSuit] || [];
+    const legalSet = new Set((tableState.legal_actions || []).map((a) => a.label));
+    const meta = SUIT_META[openBottomZoomSuit];
+
+    $("suit-zoom-title").innerHTML = `<span class="${meta.cls}">${meta.symbol}</span> ${meta.name}`;
+    const grid = $("suit-zoom-grid");
+    grid.innerHTML = "";
+
+    for (const c of list) {
+      const legal = legalSet.has(c.raw);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `zoom-card-btn ${c.cls}`;
+      btn.disabled = !legal;
+      btn.innerHTML = `
+        <span class="zc-rank">${escapeHtml(c.displayRank)}</span>
+        <span class="zc-pip-sm">${c.symbol}</span>
+        <span class="zc-pip-lg">${c.symbol}</span>
+      `;
+      if (legal) {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          commitHumanAction(c.raw);
+        });
+      }
+      grid.appendChild(btn);
+    }
+    $("suit-zoom-sheet").classList.remove("hidden");
+  }
+
+  function renderDummySpreadBar() {
+    if (!openDummySpreadSuit || !tableState || !tableState.contract?.dummy) {
+      $("dummy-spread-bar").classList.add("hidden");
+      return;
+    }
+    const dummySeat = tableState.contract.dummy;
+    const dummyCards = tableState.hands?.[dummySeat] || [];
+    const groups = groupCardsBySuit(dummyCards);
+    const list = groups[openDummySpreadSuit] || [];
+    const legalSet = new Set((tableState.legal_actions || []).map((a) => a.label));
+    const meta = SUIT_META[openDummySpreadSuit];
+
+    $("dummy-spread-title").innerHTML = `Dummy ${SEAT_SHORT[dummySeat]} · <span class="${meta.cls}">${meta.symbol}</span> ${meta.name}`;
+    const row = $("dummy-spread-cards");
+    row.innerHTML = "";
+
+    for (const c of list) {
+      const legal = legalSet.has(c.raw);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `zoom-card-btn ${c.cls}`;
+      btn.disabled = !legal;
+      btn.innerHTML = `
+        <span class="zc-rank">${escapeHtml(c.displayRank)}</span>
+        <span class="zc-pip-sm">${c.symbol}</span>
+        <span class="zc-pip-lg">${c.symbol}</span>
+      `;
+      if (legal) {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          commitHumanAction(c.raw);
+        });
+      }
+      row.appendChild(btn);
+    }
+    $("dummy-spread-bar").classList.remove("hidden");
+  }
+
+  function renderCardBacks(container, count) {
+    container.innerHTML = "";
+    const n = Math.min(13, Math.max(0, count || 0));
+    const show = Math.min(8, Math.ceil(n * 0.65));
+    for (let i = 0; i < show; i += 1) {
+      const div = document.createElement("div");
+      div.className = "opp-back-card";
+      container.appendChild(div);
+    }
+  }
+
+  function renderSideDummyColumn(sidePrefix, seatName, cards, hcp, trump) {
+    $(`${sidePrefix}-dummy-seat`).textContent = `${SEAT_SHORT[seatName]}·Dum`;
+    $(`${sidePrefix}-dummy-hcp`).textContent = hcp != null ? `${hcp} HCP` : "";
+    const container = $(`${sidePrefix}-dummy-cards`);
+    const sorted = sortHandCards(cards || [], prefs.fourColor, trump);
     const overlapPx = sorted.length >= 12 ? -3 : sorted.length >= 9 ? -1 : 2;
     container.innerHTML = "";
 
@@ -993,10 +1558,118 @@
     return div;
   }
 
+  function renderBidOverlay(legalSet) {
+    const showOverlay =
+      tableState.phase === "auction" &&
+      isHumanControlTurn(tableState) &&
+      !peekingAuctionTable;
+    $("bid-overlay").classList.toggle("hidden", !showOverlay);
+    if (!showOverlay) return;
+
+    const calls = tableState.auction_calls || [];
+    $("bid-overlay-board").textContent = `B${match.currentBoard}/${match.totalBoards} · ${formatVulText(tableState.ns_vulnerable, tableState.ew_vulnerable)} Vul · ${match.system.toUpperCase()}`;
+    const recent = calls.slice(-5).map((c) => `${SEAT_SHORT[c.seat]}:${formatCallPlain(c.label)}`).join("  ");
+    $("bid-overlay-recent").textContent = recent || `Dealer ${SEAT_SHORT[tableState.dealer]} · Opening Bid`;
+
+    // Rebuild only legal levels so buttons stay huge!
+    const levels = visibleBidLevels(tableState.legal_actions);
+    const grid = $("bidding-levels-grid");
+    grid.innerHTML = "";
+    for (const lvl of levels) {
+      for (const denom of BID_DENOMS) {
+        const call = `${lvl}${denom}`;
+        const meta = SUIT_META[denom];
+        const legal = legalSet.has(call);
+        const selected = pendingSelection && pendingSelection.kind === "bid" && pendingSelection.value === call;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `bid-chip bid-denom-${denom}${selected ? " is-selected" : ""}`;
+        btn.dataset.call = call;
+        btn.disabled = !legal;
+        btn.innerHTML = `<span class="${meta.cls}">${lvl}${meta.symbol}</span>`;
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          onBidChipTap(call);
+        });
+        grid.appendChild(btn);
+      }
+    }
+
+    document.querySelectorAll("#bidding-pad .bidding-specials .bid-chip").forEach((chip) => {
+      const call = chip.dataset.call;
+      chip.disabled = !legalSet.has(call);
+      const sel = pendingSelection && pendingSelection.kind === "bid" && pendingSelection.value === call;
+      chip.classList.toggle("is-selected", Boolean(sel));
+    });
+
+    // Contextual CCBA Bid Meaning Hint Bar
+    const meanBar = $("bid-meaning-bar");
+    const meanTxt = $("bid-meaning-text");
+    const confBtn = $("bid-confirm-inline-btn");
+    if (pendingSelection && pendingSelection.kind === "bid") {
+      meanBar.classList.add("has-selection");
+      meanTxt.textContent = getBidMeaningHint(pendingSelection.value, calls, match.system);
+      confBtn.textContent = `Bid ${pendingSelection.display}`;
+      confBtn.classList.remove("hidden");
+    } else {
+      meanBar.classList.remove("has-selection");
+      meanTxt.textContent = "Tap any bid for its CCBA meaning, tap again to submit";
+      confBtn.classList.add("hidden");
+    }
+
+    // Flat Upright 13-Card Strip Pinned at Bottom!
+    const southCards = sortHandCards(tableState.hands?.SOUTH || [], prefs.fourColor, null);
+    $("bid-flat-hcp").textContent = `${tableState.hand_hcp?.SOUTH ?? 0} HCP`;
+    $("bid-flat-shape").textContent = computeShapeText(southCards);
+    const flatEl = $("bid-flat-hand");
+    flatEl.innerHTML = "";
+    for (const cardLabel of southCards) {
+      const p = parseCard(cardLabel);
+      const slot = document.createElement("div");
+      slot.className = `flat-card-slot ${p.cls}`;
+      slot.innerHTML = `<span class="fc-rank">${escapeHtml(p.displayRank)}</span><span class="fc-pip">${p.symbol}</span>`;
+      flatEl.appendChild(slot);
+    }
+  }
+
+  function renderDrawerContents() {
+    if (!match || !tableState) return;
+    $("drawer-kicker").textContent = `Board ${match.currentBoard}/${match.totalBoards} · ${match.scoring} · ${match.system.toUpperCase()}`;
+    renderAuctionCells($("drawer-auction-body"), tableState.dealer, tableState.auction_calls || []);
+
+    const tricks = tableState.completed_tricks || [];
+    const ltEl = $("drawer-last-trick");
+    if (!tricks.length) {
+      $("drawer-lt-meta").textContent = "No completed trick yet";
+      ltEl.innerHTML = `<p class="field-note">Last completed trick appears here.</p>`;
+    } else {
+      const last = tricks[tricks.length - 1];
+      const map = getCompassMapping(viewerSeat);
+      $("drawer-lt-meta").textContent = `T${last.trick_number} · Won by ${SEAT_SHORT[last.winner]}`;
+      const compass = document.createElement("div");
+      compass.className = "trick-compass";
+      for (const [visKey, cssCls] of [
+        ["top", "slot-n"],
+        ["left", "slot-w"],
+        ["right", "slot-e"],
+        ["bottom", "slot-s"],
+      ]) {
+        const logicalSeat = map[visKey];
+        const slot = document.createElement("div");
+        slot.className = `trick-slot ${cssCls}`;
+        const play = last.cards.find((c) => c.seat === logicalSeat);
+        if (play) slot.appendChild(renderTrickCard(play.card, last.winner === logicalSeat));
+        compass.appendChild(slot);
+      }
+      ltEl.innerHTML = "";
+      ltEl.appendChild(compass);
+    }
+
+    $("drawer-claim-btn").disabled = !canHumanClaim(tableState);
+  }
+
   function renderTable() {
     if (!match) return;
-
-    // Top HUD
     $("hud-board-text").textContent = `B${match.currentBoard}/${match.totalBoards}`;
     $("hud-scoring-pill").textContent = match.scoring;
     $("menu-match-code").textContent = `Match #${match.seed} · ${match.system.toUpperCase()}`;
@@ -1007,43 +1680,57 @@
       return;
     }
 
-    // Vulnerability badge & compass indicators
+    const cmap = getCompassMapping(viewerSeat);
+    const seatIsVul = (seat) =>
+      seat === "NORTH" || seat === "SOUTH" ? tableState.ns_vulnerable : tableState.ew_vulnerable;
+
+    // Vulnerability badge & compass letters (reflecting rotation!)
     const vulEl = $("hud-vul-badge");
     vulEl.classList.toggle("ns-vul", tableState.ns_vulnerable);
     vulEl.classList.toggle("ew-vul", tableState.ew_vulnerable);
-    $("south-compass-badge").classList.toggle("is-vul", tableState.ns_vulnerable);
-    $("north-compass-badge").classList.toggle("is-vul", tableState.ns_vulnerable);
-    $("west-compass-badge").classList.toggle("is-vul", tableState.ew_vulnerable);
-    $("east-compass-badge").classList.toggle("is-vul", tableState.ew_vulnerable);
+
+    $("north-compass-badge").textContent = SEAT_SHORT[cmap.top];
+    $("west-compass-badge").textContent = SEAT_SHORT[cmap.left];
+    $("east-compass-badge").textContent = SEAT_SHORT[cmap.right];
+    $("south-compass-badge").textContent = SEAT_SHORT[cmap.bottom];
+
+    $("north-compass-badge").classList.toggle("is-vul", seatIsVul(cmap.top));
+    $("west-compass-badge").classList.toggle("is-vul", seatIsVul(cmap.left));
+    $("east-compass-badge").classList.toggle("is-vul", seatIsVul(cmap.right));
+    $("south-compass-badge").classList.toggle("is-vul", seatIsVul(cmap.bottom));
 
     // Contract & Tricks HUD
-    if (tableState.phase === "auction") {
+    const isAuction = tableState.phase === "auction";
+    const contract = tableState.contract;
+    const trump = !isAuction && contract?.trump && contract.trump !== "NT" ? contract.trump : null;
+
+    if (isAuction) {
       $("hud-contract-text").textContent = `Dlr ${SEAT_SHORT[tableState.dealer]} · ${match.system.toUpperCase()}`;
       $("hud-tricks-text").classList.add("hidden");
     } else {
-      $("hud-contract-text").innerHTML = formatContractHtml(tableState.contract);
+      $("hud-contract-text").innerHTML = formatContractHtml(contract);
       $("hud-tricks-text").textContent = `NS ${tableState.ns_tricks} · EW ${tableState.ew_tricks}`;
       $("hud-tricks-text").classList.remove("hidden");
     }
 
-    // Remaining counts & side seat thinking highlight
-    $("north-card-count").textContent = String(tableState.remaining_counts?.NORTH ?? 13);
-    $("west-card-count").textContent = String(tableState.remaining_counts?.WEST ?? 13);
-    $("east-card-count").textContent = String(tableState.remaining_counts?.EAST ?? 13);
+    // Card counts & thinking highlights
+    const topRem = tableState.remaining_counts?.[cmap.top] ?? 13;
+    const leftRem = tableState.remaining_counts?.[cmap.left] ?? 13;
+    const rightRem = tableState.remaining_counts?.[cmap.right] ?? 13;
+    $("north-card-count").textContent = String(topRem);
+    $("west-card-count").textContent = String(leftRem);
+    $("east-card-count").textContent = String(rightRem);
 
-    $("north-pill-bar").classList.toggle("is-thinking", botThinkingSeat === "NORTH");
-    $("west-seat-box").querySelector(".seat-pill").classList.toggle("is-thinking", botThinkingSeat === "WEST");
-    $("east-seat-box").querySelector(".seat-pill").classList.toggle("is-thinking", botThinkingSeat === "EAST");
+    $("north-pill-bar").classList.toggle("is-thinking", botThinkingSeat === cmap.top);
+    $("west-pill").classList.toggle("is-thinking", botThinkingSeat === cmap.left);
+    $("east-pill").classList.toggle("is-thinking", botThinkingSeat === cmap.right);
 
-    // Latest auction bid bubbles for N, W, E during auction
+    // Auction bid bubbles
     const latestBidBySeat = {};
-    for (const c of tableState.auction_calls || []) {
-      latestBidBySeat[c.seat] = c.label;
-    }
-    const isAuction = tableState.phase === "auction";
+    for (const c of tableState.auction_calls || []) latestBidBySeat[c.seat] = c.label;
     for (const [seat, elId] of [
-      ["WEST", "west-bid-bubble"],
-      ["EAST", "east-bid-bubble"],
+      [cmap.left, "west-bid-bubble"],
+      [cmap.right, "east-bid-bubble"],
     ]) {
       const bubble = $(elId);
       const lbl = isAuction ? latestBidBySeat[seat] : null;
@@ -1057,103 +1744,100 @@
         bubble.classList.add("hidden");
       }
     }
-
     const northChip = $("north-status-chip");
-    if (isAuction && latestBidBySeat.NORTH) {
+    if (isAuction && latestBidBySeat[cmap.top]) {
       northChip.classList.remove("hidden");
-      northChip.innerHTML = formatCallHtml(latestBidBySeat.NORTH);
+      northChip.innerHTML = formatCallHtml(latestBidBySeat[cmap.top]);
     } else {
       northChip.classList.add("hidden");
     }
 
-    // Legal actions set (only active on South's turn!)
     const isHumanTurn =
-      tableState.current_player === "SOUTH" &&
-      tableState.phase !== "terminal" &&
-      !displayedCompletedTrick;
+      isHumanControlTurn(tableState) &&
+      !displayedCompletedTrick &&
+      !awaitingTapContinue;
     const legalSet = new Set((tableState.legal_actions || []).map((a) => a.label));
 
-    // True Compass-Positioned Dummy Display (handles all 4 declarer cases naturally!)
-    // - North Dummy (South declares) -> Top interactive jumbo card fan
-    // - West Dummy (East declares)   -> Left (West) Xinrui vertical card column
-    // - East Dummy (West declares)   -> Right (East) Xinrui vertical card column
-    // - South Dummy (North declares) -> Bottom South hand (marked Dummy)
-    const contract = tableState.contract;
+    // True Compass Dummy Placement (supports BOTH normal South AND rotated North declarer!)
     const dummySeat = contract?.dummy || null;
     const dummyCards = dummySeat && tableState.hands ? tableState.hands[dummySeat] : null;
-    const dummyVisible = tableState.phase === "play" && Array.isArray(dummyCards);
+    const dummyVisible =
+      (tableState.phase === "play" || tableState.phase === "terminal") && Array.isArray(dummyCards);
 
-    const northPill = $("north-pill-bar");
-    const northDummyRack = $("north-dummy-rack");
-    const westBox = $("west-seat-box");
-    const eastBox = $("east-seat-box");
-    const westPill = $("west-pill");
-    const eastPill = $("east-pill");
-    const westDummyCol = $("west-dummy-col");
-    const eastDummyCol = $("east-dummy-col");
-    const centerArena = $("center-arena");
+    const showTopDummy = dummyVisible && dummySeat === cmap.top;
+    const showLeftDummy = dummyVisible && dummySeat === cmap.left;
+    const showRightDummy = dummyVisible && dummySeat === cmap.right;
 
-    const showNorthDummy = dummyVisible && dummySeat === "NORTH";
-    const showWestDummy = dummyVisible && dummySeat === "WEST";
-    const showEastDummy = dummyVisible && dummySeat === "EAST";
-
-    // North Zone: ONLY shows North's pill or North's own Dummy rack
-    northPill.classList.toggle("hidden", showNorthDummy);
-    northDummyRack.classList.toggle("hidden", !showNorthDummy);
-    if (showNorthDummy) {
-      const humanPlaysDummy = isHumanTurn && tableState.acting_hand === "NORTH";
-      $("dummy-rack-title").textContent = "N · Dummy";
+    // Top Zone (Partner or Top Dummy)
+    $("north-pill-bar").classList.toggle("hidden", showTopDummy);
+    $("north-dummy-rack").classList.toggle("hidden", !showTopDummy);
+    if (showTopDummy) {
+      const humanPlaysTopDummy = isHumanTurn && tableState.acting_hand === cmap.top;
+      $("dummy-rack-title").textContent = `${SEAT_SHORT[cmap.top]} · Dummy`;
       $("dummy-rack-hcp").textContent =
-        tableState.hand_hcp?.NORTH != null ? `${tableState.hand_hcp.NORTH} HCP` : "";
-      $("dummy-turn-tag").classList.toggle("hidden", !humanPlaysDummy);
+        tableState.hand_hcp?.[cmap.top] != null ? `${tableState.hand_hcp[cmap.top]} HCP` : "";
+      $("dummy-turn-tag").classList.toggle("hidden", !humanPlaysTopDummy);
 
-      renderCardFan($("north-dummy-cards"), dummyCards, {
-        interactive: humanPlaysDummy,
-        legalSet,
-        isDummy: true,
-      });
+      if (prefs.suitZoomPicker) {
+        $("north-dummy-cols").classList.remove("hidden");
+        $("north-dummy-cards").classList.add("hidden");
+        renderTopDummyColumns($("north-dummy-cols"), dummyCards, {
+          interactive: humanPlaysTopDummy,
+          legalSet,
+          trump,
+        });
+      } else {
+        $("north-dummy-cols").classList.add("hidden");
+        $("north-dummy-cards").classList.remove("hidden");
+        renderCardFan($("north-dummy-cards"), dummyCards, {
+          interactive: humanPlaysTopDummy,
+          legalSet,
+          isDummy: true,
+          trump,
+        });
+      }
     } else {
       $("north-role-label").textContent =
-        contract?.declarer === "NORTH"
-          ? "Declarer"
-          : dummySeat === "NORTH"
-          ? "Dummy"
-          : "Partner";
+        contract?.declarer === cmap.top ? "Declarer" : dummySeat === cmap.top ? "Dummy" : "Partner";
     }
 
-    // West Zone (Left): expands to West Dummy column ONLY when West is Dummy
-    westBox.classList.toggle("is-dummy-active", showWestDummy);
-    westPill.classList.toggle("hidden", showWestDummy);
-    westDummyCol.classList.toggle("hidden", !showWestDummy);
+    // Left Zone (West or rotated East)
+    $("west-seat-box").classList.toggle("is-dummy-active", showLeftDummy);
+    $("west-pill").classList.toggle("hidden", showLeftDummy);
+    $("west-dummy-col").classList.toggle("hidden", !showLeftDummy);
+    $("west-card-backs").classList.toggle("hidden", showLeftDummy || isAuction);
+    if (!showLeftDummy && !isAuction) renderCardBacks($("west-card-backs"), leftRem);
     $("west-decl-tag").classList.toggle(
       "hidden",
-      !(tableState.phase === "play" && contract?.declarer === "WEST")
+      !(tableState.phase === "play" && contract?.declarer === cmap.left)
     );
-    if (showWestDummy) {
-      renderSideDummyColumn("WEST", dummyCards, tableState.hand_hcp?.WEST);
+    if (showLeftDummy) {
+      renderSideDummyColumn("west", cmap.left, dummyCards, tableState.hand_hcp?.[cmap.left], trump);
     }
 
-    // East Zone (Right): expands to East Dummy column ONLY when East is Dummy
-    eastBox.classList.toggle("is-dummy-active", showEastDummy);
-    eastPill.classList.toggle("hidden", showEastDummy);
-    eastDummyCol.classList.toggle("hidden", !showEastDummy);
+    // Right Zone (East or rotated West)
+    $("east-seat-box").classList.toggle("is-dummy-active", showRightDummy);
+    $("east-pill").classList.toggle("hidden", showRightDummy);
+    $("east-dummy-col").classList.toggle("hidden", !showRightDummy);
+    $("east-card-backs").classList.toggle("hidden", showRightDummy || isAuction);
+    if (!showRightDummy && !isAuction) renderCardBacks($("east-card-backs"), rightRem);
     $("east-decl-tag").classList.toggle(
       "hidden",
-      !(tableState.phase === "play" && contract?.declarer === "EAST")
+      !(tableState.phase === "play" && contract?.declarer === cmap.right)
     );
-    if (showEastDummy) {
-      renderSideDummyColumn("EAST", dummyCards, tableState.hand_hcp?.EAST);
+    if (showRightDummy) {
+      renderSideDummyColumn("east", cmap.right, dummyCards, tableState.hand_hcp?.[cmap.right], trump);
     }
 
-    westDummyCol.classList.toggle(
+    $("west-dummy-col").classList.toggle(
       "is-thinking",
-      showWestDummy && Boolean(botThinkingSeat) && tableState.acting_hand === "WEST"
+      showLeftDummy && Boolean(botThinkingSeat) && tableState.acting_hand === cmap.left
     );
-    eastDummyCol.classList.toggle(
+    $("east-dummy-col").classList.toggle(
       "is-thinking",
-      showEastDummy && Boolean(botThinkingSeat) && tableState.acting_hand === "EAST"
+      showRightDummy && Boolean(botThinkingSeat) && tableState.acting_hand === cmap.right
     );
-    centerArena.classList.toggle("has-side-dummy", showWestDummy || showEastDummy);
+    $("center-arena").classList.toggle("has-side-dummy", showLeftDummy || showRightDummy);
 
     // Center Stage: Auction vs Play
     $("auction-stage").classList.toggle("hidden", !isAuction);
@@ -1172,8 +1856,34 @@
       } else {
         aucStatus.textContent = "";
       }
+      $("reopen-bid-overlay-btn").classList.toggle("hidden", !(isHumanTurn && peekingAuctionTable));
     } else {
-      // Render Trick Compass (either pause-displayed completed trick OR live current_trick)
+      // Felt edge compass labels + animated turn pointers + declarer-edge contract badge!
+      const activeHand = !displayedCompletedTrick && tableState.phase === "play" ? tableState.acting_hand : null;
+      for (const [posKey, edgeId, ptrId] of [
+        ["top", "edge-lbl-top", "ptr-top"],
+        ["left", "edge-lbl-left", "ptr-left"],
+        ["right", "edge-lbl-right", "ptr-right"],
+        ["bottom", "edge-lbl-bottom", "ptr-bottom"],
+      ]) {
+        const seat = cmap[posKey];
+        const lblEl = $(edgeId);
+        lblEl.textContent = seat;
+        lblEl.parentElement.classList.toggle("is-vul", seatIsVul(seat));
+        lblEl.parentElement.classList.toggle("is-active", activeHand === seat);
+        $(ptrId).classList.toggle("hidden", activeHand !== seat);
+      }
+
+      const cBadge = $("trick-contract-badge");
+      if (contract && contract.level && contract.declarer) {
+        const decPos = Object.keys(cmap).find((k) => cmap[k] === contract.declarer) || "bottom";
+        cBadge.className = `trick-contract-badge pos-${decPos}`;
+        cBadge.innerHTML = formatContractBadgeHtml(contract);
+      } else {
+        cBadge.classList.add("hidden");
+      }
+
+      // Trick cards mapped cleanly to rotated visual slots
       const trickObj = displayedCompletedTrick;
       const trickCards = trickObj ? trickObj.cards : tableState.current_trick || [];
       const winnerSeat = trickObj ? trickObj.winner : null;
@@ -1187,19 +1897,37 @@
       glyphEl.textContent = trumpMeta.symbol;
       $("trick-number-label").textContent = `T${trickNum}`;
 
-      for (const s of SEATS) {
-        const slot = $(`trick-slot-${s}`);
-        slot.innerHTML = "";
+      for (const slotKey of ["TOP", "LEFT", "RIGHT", "BOTTOM"]) {
+        $(`trick-slot-${slotKey}`).innerHTML = "";
       }
+      const seatToVis = {
+        [cmap.top]: "TOP",
+        [cmap.left]: "LEFT",
+        [cmap.right]: "RIGHT",
+        [cmap.bottom]: "BOTTOM",
+      };
       for (const play of trickCards) {
-        const slot = $(`trick-slot-${play.seat}`);
+        const visKey = seatToVis[play.seat];
+        const slot = visKey ? $(`trick-slot-${visKey}`) : null;
         if (slot) slot.appendChild(renderTrickCard(play.card, winnerSeat === play.seat));
       }
+
+      // Auto-verified endgame Claim pill & Tap-to-continue banner
+      const claimPill = $("auto-claim-pill");
+      if (autoClaimOffer && isHumanTurn && !awaitingTapContinue) {
+        claimPill.textContent = `✋ Claim All ${autoClaimOffer.remainingTricks} Remaining Tricks?`;
+        claimPill.classList.remove("hidden");
+      } else {
+        claimPill.classList.add("hidden");
+      }
+      $("tap-continue-banner").classList.toggle("hidden", !awaitingTapContinue);
 
       const playStatus = $("play-status-line");
       if (lastErrorRetry) {
         playStatus.innerHTML = `<button type="button" class="link-btn" id="retry-bot-play-btn">Bot paused — Tap to Retry ↻</button>`;
         $("retry-bot-play-btn")?.addEventListener("click", () => runBotTurn(tableState.current_player, activeRunToken));
+      } else if (awaitingTapContinue) {
+        playStatus.textContent = `${formatContractOutcome(contract, tableState.ns_tricks, tableState.ew_tricks)}`;
       } else if (trickObj) {
         playStatus.textContent = `${trickObj.winner.charAt(0) + trickObj.winner.slice(1).toLowerCase()} wins Trick ${trickObj.trick_number}`;
       } else if (botThinkingSeat) {
@@ -1209,9 +1937,11 @@
         playStatus.textContent = `Auto-playing ${p.symbol}${p.displayRank}…`;
       } else if (isHumanTurn) {
         playStatus.textContent =
-          tableState.acting_hand === "NORTH"
-            ? "Play a card from Dummy (North)"
-            : "Your turn — Play a card (South)";
+          tableState.acting_hand === cmap.top
+            ? `Play from Dummy (${cmap.top})`
+            : prefs.suitZoomPicker
+            ? "Tap a suit to zoom & play"
+            : `Your turn (${cmap.bottom})`;
       } else if (tableState.phase === "terminal") {
         playStatus.textContent = "Board Complete";
       } else {
@@ -1219,37 +1949,21 @@
       }
     }
 
-    // Xinrui Bidding Pad (shown during Auction when South acts)
-    const showPad = isAuction && isHumanTurn;
-    $("bidding-pad").classList.toggle("hidden", !showPad);
-    if (showPad) {
-      document.querySelectorAll("#bidding-pad .bid-chip").forEach((chip) => {
-        const call = chip.dataset.call;
-        const legal = legalSet.has(call);
-        chip.disabled = !legal;
-        const selected =
-          pendingSelection &&
-          pendingSelection.kind === "bid" &&
-          pendingSelection.value === call;
-        chip.classList.toggle("is-selected", Boolean(selected));
-      });
-    }
+    // Full-Height Bidding Overlay
+    renderBidOverlay(legalSet);
 
-    // Floating Xinrui 2-Tap Confirmation Chip
+    // Floating 2-tap confirm bar (only when suitZoomPicker OFF during play)
     const confirmBar = $("confirm-bar");
-    if (pendingSelection && isHumanTurn) {
+    if (!prefs.suitZoomPicker && pendingSelection && pendingSelection.kind === "card" && isHumanTurn) {
       confirmBar.classList.remove("hidden");
-      $("confirm-action-btn").textContent =
-        pendingSelection.kind === "bid"
-          ? `Tap again to bid ${pendingSelection.display}`
-          : `Tap again to play ${pendingSelection.display}`;
+      $("confirm-action-btn").textContent = `Tap again to play ${pendingSelection.display}`;
     } else {
       confirmBar.classList.add("hidden");
     }
 
-    // Persistent Terminal Action Bar (so closing Board Result modal never traps player!)
+    // Terminal Action Bar
     const termBar = $("terminal-action-bar");
-    if (tableState.phase === "terminal") {
+    if (tableState.phase === "terminal" && !awaitingTapContinue) {
       termBar.classList.remove("hidden");
       const isLast = match.currentBoard >= match.totalBoards;
       $("term-next-board-btn").textContent = isLast
@@ -1259,40 +1973,68 @@
       termBar.classList.add("hidden");
     }
 
-    // South Zone (Always-visible Big Xinrui Card Fan)
-    const southCards = tableState.hands?.SOUTH || [];
-    const southHcp = tableState.hand_hcp?.SOUTH;
-    $("south-hcp-pill").textContent = southHcp != null ? `${southHcp} HCP` : "";
+    // Bottom Zone (viewerSeat: SOUTH normally, NORTH when rotated!)
+    const bottomCards = tableState.hands?.[cmap.bottom] || [];
+    const bottomHcp = tableState.hand_hcp?.[cmap.bottom];
+    $("south-hcp-pill").textContent = bottomHcp != null ? `${bottomHcp} HCP` : "";
     $("south-role-label").textContent =
-      contract?.declarer === "SOUTH"
-        ? "Declarer"
-        : dummySeat === "SOUTH"
+      contract?.declarer === cmap.bottom
+        ? viewerSeat === "NORTH" ? "Declarer (You)" : "Declarer"
+        : dummySeat === cmap.bottom
         ? "Dummy (North Playing)"
         : "You";
 
-    const humanPlaysSouth =
-      tableState.phase === "play" &&
-      isHumanTurn &&
-      tableState.acting_hand === "SOUTH";
+    const humanPlaysBottom =
+      tableState.phase === "play" && isHumanTurn && tableState.acting_hand === cmap.bottom;
 
     const turnEl = $("south-turn-indicator");
     if (isAuction && isHumanTurn) turnEl.textContent = "Your Bid";
-    else if (humanPlaysSouth) turnEl.textContent = "Your Lead / Play";
-    else if (tableState.phase === "play" && isHumanTurn && tableState.acting_hand === "NORTH")
+    else if (humanPlaysBottom) turnEl.textContent = "Your Play";
+    else if (tableState.phase === "play" && isHumanTurn && tableState.acting_hand === cmap.top)
       turnEl.textContent = "Playing Dummy ↑";
     else turnEl.textContent = "";
 
-    renderCardFan($("south-hand-fan"), southCards, {
-      interactive: humanPlaysSouth,
+    renderCardFan($("south-hand-fan"), bottomCards, {
+      interactive: humanPlaysBottom,
       legalSet,
       isDummy: false,
+      trump,
     });
   }
 
   /* ==========================================================================
-     Modals: Board Result, Match Scorecard, Auction, Last Trick, Settings
+     Modals: CCBA Convention Card, Board Result, Xinrui Scorecard w/ Sparkline
      ========================================================================== */
-  function openBoardResultModal(record) {
+  async function openCcbaModal() {
+    if (!match) return;
+    closeDrawer();
+    closeAllModals();
+    const sys = match.system || "ccba";
+    $("ccba-kicker").textContent = `Active System · ${sys.toUpperCase()}`;
+    $("ccba-title").textContent = `${sys.toUpperCase()} Convention Card`;
+    $("ccba-body").textContent = "Loading convention rules…";
+    $("ccba-modal").classList.remove("hidden");
+
+    try {
+      if (!skillCache[sys]) {
+        skillCache[sys] = await apiJson(`/v1/skills/${encodeURIComponent(sys)}`, { method: "GET" });
+      }
+      const d = skillCache[sys];
+      $("ccba-title").textContent = d.name || `${sys.toUpperCase()} Convention Card`;
+      $("ccba-body").textContent = [
+        d.nt_range ? `1NT Range: ${d.nt_range}` : null,
+        d.summary_rules || "",
+        d.detailed_rules ? `\n--- Reference ---\n${d.detailed_rules}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    } catch (err) {
+      $("ccba-body").textContent = `Could not load ${sys.toUpperCase()} guide: ${err.message}`;
+    }
+  }
+
+  function openBoardResultModal(record, { readOnlyReview = false } = {}) {
+    closeAllModals();
     $("res-board-tag").textContent = `Board ${record.boardNumber} of ${match.totalBoards} · ${formatVulText(record.nsVul, record.ewVul)} Vul`;
     $("res-contract-title").textContent = record.outcomeText;
 
@@ -1309,20 +2051,23 @@
 
     renderResultHandsTab(record.initialHands);
     renderResultDdTab(record.ddTricks);
-    renderResultNotesTab(match.boardNotes || []);
+    renderResultNotesTab(record.boardNumber === match.currentBoard ? match.boardNotes || [] : []);
 
-    const isLast = match.currentBoard >= match.totalBoards;
-    $("res-next-btn").textContent = isLast
-      ? "View Final Scorecard"
-      : `Next Board (B${match.currentBoard + 1}/${match.totalBoards}) →`;
+    const nextBtn = $("res-next-btn");
+    if (readOnlyReview) {
+      nextBtn.textContent = "Back to Scorecard";
+      nextBtn.onclick = () => openScorecardModal(false);
+    } else {
+      const isLast = match.currentBoard >= match.totalBoards;
+      nextBtn.textContent = isLast
+        ? "View Final Scorecard"
+        : `Next Board (B${match.currentBoard + 1}/${match.totalBoards}) →`;
+      nextBtn.onclick = advanceToNextBoard;
+    }
 
-    // Default to All 4 Hands tab
     switchResultTab("hands");
     $("board-result-modal").classList.remove("hidden");
-
-    if (record.parNsScore != null) {
-      updateBoardResultModalPar(record);
-    }
+    if (record.parNsScore != null) updateBoardResultModalPar(record);
   }
 
   function updateBoardResultModalPar(record) {
@@ -1346,7 +2091,6 @@
         : "50.0";
       $("res-running-total").textContent = `Avg: ${avg}%`;
     }
-
     renderResultDdTab(record.ddTricks);
   }
 
@@ -1406,14 +2150,7 @@
     panel.innerHTML = `
       <table class="dd-table">
         <thead>
-          <tr>
-            <th>Seat</th>
-            <th class="suit-C">♣</th>
-            <th class="suit-D">♦</th>
-            <th class="suit-H">♥</th>
-            <th class="suit-S">♠</th>
-            <th>NT</th>
-          </tr>
+          <tr><th>Seat</th><th class="suit-C">♣</th><th class="suit-D">♦</th><th class="suit-H">♥</th><th class="suit-S">♠</th><th>NT</th></tr>
         </thead>
         <tbody>${rows}</tbody>
       </table>
@@ -1426,7 +2163,6 @@
       panel.innerHTML = `<p class="field-note">No AI strategist notes recorded on this board.</p>`;
       return;
     }
-    // Deduplicate consecutive identical plan summaries per seat
     const seen = new Set();
     const unique = [];
     for (const n of notes) {
@@ -1457,6 +2193,7 @@
 
   function openScorecardModal(isFinal = false) {
     if (!match) return;
+    closeDrawer();
     closeAllModals();
     $("sc-title").textContent = isFinal ? "Match Complete" : "Match Scorecard";
     $("sc-subtitle").textContent = `Match #${match.seed} · ${match.totalBoards} Boards · ${match.scoring} · ${match.system.toUpperCase()}`;
@@ -1468,11 +2205,26 @@
     const avgMp = scoredMp.length
       ? (scoredMp.reduce((a, r) => a + r.estMpPct, 0) / scoredMp.length).toFixed(1)
       : "—";
+    const netNs = completed.reduce((a, r) => a + (r.nsScore || 0), 0);
 
-    $("sc-summary-strip").innerHTML =
-      match.scoring === "IMP"
-        ? `<span>Completed: ${completed.length}/${match.totalBoards}</span><span class="${totalImps > 0 ? "sc-pos" : totalImps < 0 ? "sc-neg" : ""}">Total: ${formatSigned(totalImps)} IMP</span>`
-        : `<span>Completed: ${completed.length}/${match.totalBoards}</span><span>Avg Est. MP: ${avgMp}%</span>`;
+    $("sc-kpi-row").innerHTML = `
+      <div class="sc-kpi">
+        <span class="sc-kpi-lbl">${match.scoring === "IMP" ? "vs Par IMP" : "Avg MP%"}</span>
+        <strong class="sc-kpi-val ${match.scoring === "IMP" ? (totalImps > 0 ? "sc-pos" : totalImps < 0 ? "sc-neg" : "") : ""}">
+          ${match.scoring === "IMP" ? formatSigned(totalImps) : `${avgMp}%`}
+        </strong>
+      </div>
+      <div class="sc-kpi">
+        <span class="sc-kpi-lbl">Net NS Pts</span>
+        <strong class="sc-kpi-val">${formatSigned(netNs)}</strong>
+      </div>
+      <div class="sc-kpi">
+        <span class="sc-kpi-lbl">Boards</span>
+        <strong class="sc-kpi-val">${completed.length}/${match.totalBoards}</strong>
+      </div>
+    `;
+
+    $("sc-sparkline").innerHTML = buildSparklineSvg(completed, match.totalBoards, match.scoring);
 
     const tbody = $("sc-tbody");
     tbody.innerHTML = "";
@@ -1480,44 +2232,36 @@
       const r = completed.find((x) => x.boardNumber === b);
       const tr = document.createElement("tr");
       if (!r) {
-        tr.innerHTML = `<td>${b}</td><td>—</td><td class="col-contract">—</td><td>—</td><td>—</td><td>—</td>`;
+        tr.innerHTML = `<td>${b}</td><td><span class="sc-contract-badge is-np">NP</span></td><td>—</td><td>—</td><td>—</td><td>—</td>`;
       } else {
+        tr.className = "is-clickable";
+        const badgeHtml = r.contract
+          ? `<span class="sc-contract-badge">${formatContractBadgeHtml(r.contract)}</span>`
+          : `<span class="sc-contract-badge">${escapeHtml(r.contractShort || "PASS")}</span>`;
         const metricVal =
           match.scoring === "IMP"
-            ? r.vsParImp != null
-              ? formatSigned(r.vsParImp)
-              : "…"
-            : r.estMpPct != null
-            ? `${r.estMpPct}%`
-            : "…";
+            ? r.vsParImp != null ? formatSigned(r.vsParImp) : "…"
+            : r.estMpPct != null ? `${r.estMpPct}%` : "…";
         const metricCls =
           match.scoring === "IMP"
-            ? (r.vsParImp || 0) > 0
-              ? "sc-pos"
-              : (r.vsParImp || 0) < 0
-              ? "sc-neg"
-              : ""
-            : (r.estMpPct ?? 50) > 50
-            ? "sc-pos"
-            : (r.estMpPct ?? 50) < 50
-            ? "sc-neg"
-            : "";
+            ? (r.vsParImp || 0) > 0 ? "sc-pos" : (r.vsParImp || 0) < 0 ? "sc-neg" : ""
+            : (r.estMpPct ?? 50) > 50 ? "sc-pos" : (r.estMpPct ?? 50) < 50 ? "sc-neg" : "";
         tr.innerHTML = `
           <td>${r.boardNumber}</td>
-          <td>${formatVulText(r.nsVul, r.ewVul)}</td>
-          <td class="col-contract">${escapeHtml(r.contractShort)}</td>
+          <td class="col-contract">${badgeHtml}</td>
+          <td>${escapeHtml(r.declarerShort || "—")}</td>
           <td>${formatSigned(r.nsScore)}</td>
           <td>${r.parNsScore != null ? formatSigned(r.parNsScore) : "…"}</td>
           <td class="${metricCls}">${metricVal}</td>
         `;
+        tr.addEventListener("click", () => openBoardResultModal(r, { readOnlyReview: true }));
       }
       tbody.appendChild(tr);
     }
+
     const scNextBtn = $("sc-next-board-btn");
     const canAdvance =
-      tableState &&
-      tableState.phase === "terminal" &&
-      match.currentBoard < match.totalBoards;
+      tableState && tableState.phase === "terminal" && match.currentBoard < match.totalBoards;
     scNextBtn.classList.toggle("hidden", !canAdvance);
     if (canAdvance) {
       scNextBtn.textContent = `Next Board (B${match.currentBoard + 1}/${match.totalBoards}) →`;
@@ -1556,51 +2300,10 @@
     return lines.join("\n");
   }
 
-  function openAuctionModal() {
-    if (!tableState) return;
-    closeAllModals();
-    renderAuctionCells($("auction-modal-body"), tableState.dealer, tableState.auction_calls || []);
-    $("auction-modal").classList.remove("hidden");
-  }
-
-  function openLastTrickModal() {
-    if (!tableState) return;
-    closeAllModals();
-    const tricks = tableState.completed_tricks || [];
-    const body = $("lt-body");
-    if (!tricks.length) {
-      $("lt-kicker").textContent = "No completed tricks yet";
-      $("lt-title").textContent = "Last Trick";
-      body.innerHTML = `<p class="field-note">The previous trick will appear here after Trick 1 completes.</p>`;
-    } else {
-      const last = tricks[tricks.length - 1];
-      $("lt-kicker").textContent = `Led by ${last.leader} · Won by ${last.winner}`;
-      $("lt-title").textContent = `Trick ${last.trick_number}`;
-      const compass = document.createElement("div");
-      compass.className = "trick-compass";
-      for (const [seat, cls] of [
-        ["NORTH", "slot-n"],
-        ["WEST", "slot-w"],
-        ["EAST", "slot-e"],
-        ["SOUTH", "slot-s"],
-      ]) {
-        const slot = document.createElement("div");
-        slot.className = `trick-slot ${cls}`;
-        const play = last.cards.find((c) => c.seat === seat);
-        if (play) slot.appendChild(renderTrickCard(play.card, last.winner === seat));
-        compass.appendChild(slot);
-      }
-      body.innerHTML = "";
-      body.appendChild(compass);
-    }
-    $("last-trick-modal").classList.remove("hidden");
-  }
-
   /* ==========================================================================
      Event Listeners & Boot
      ========================================================================== */
   function bindEvents() {
-    // Passcode Gate Submit
     $("gate-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const input = $("gate-code-input");
@@ -1626,7 +2329,6 @@
       }
     });
 
-    // Lobby controls
     $("boards-picker").addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-boards]");
       if (!btn) return;
@@ -1663,29 +2365,67 @@
     $("start-match-btn").addEventListener("click", startNewMatch);
     $("resume-match-btn").addEventListener("click", resumeSavedMatch);
 
-    // Table HUD actions
+    // Top HUD & Slide-Out Xinrui « Drawer
     $("hud-board-btn").addEventListener("click", () => openScorecardModal(false));
     $("btn-scorecard").addEventListener("click", () => openScorecardModal(false));
-    $("btn-auction-sheet").addEventListener("click", openAuctionModal);
-    $("btn-last-trick").addEventListener("click", openLastTrickModal);
     $("btn-menu").addEventListener("click", () => {
+      closeDrawer();
       closeAllModals();
       $("menu-modal").classList.remove("hidden");
     });
 
-    // Floating Confirm Bar (alternative 2nd tap target)
-    $("confirm-action-btn").addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      if (pendingSelection) commitHumanAction(pendingSelection.value);
-    });
-    $("cancel-select-btn").addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      pendingSelection = null;
-      renderTable();
+    $("drawer-edge-btn").addEventListener("click", openDrawer);
+    $("drawer-close-btn").addEventListener("click", closeDrawer);
+    $("xinrui-drawer-backdrop").addEventListener("click", closeDrawer);
+    $("drawer-ccba-btn").addEventListener("click", openCcbaModal);
+    $("drawer-claim-btn").addEventListener("click", () => openClaimModal(null));
+    $("drawer-scorecard-btn").addEventListener("click", () => openScorecardModal(false));
+    $("drawer-settings-btn").addEventListener("click", () => {
+      closeDrawer();
+      closeAllModals();
+      $("menu-modal").classList.remove("hidden");
     });
 
-    // Tap blank felt to clear card/bid highlight or skip trick pause
+    // Bidding Overlay Peek / Reopen / Special Chips / Inline Confirm
+    $("bid-peek-table-btn").addEventListener("click", () => {
+      peekingAuctionTable = true;
+      renderTable();
+    });
+    $("reopen-bid-overlay-btn").addEventListener("click", () => {
+      peekingAuctionTable = false;
+      renderTable();
+    });
+    $("bid-confirm-inline-btn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (pendingSelection && pendingSelection.kind === "bid") {
+        commitHumanAction(pendingSelection.value);
+      }
+    });
+    document.querySelectorAll("#bidding-pad .bidding-specials .bid-chip").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onBidChipTap(btn.dataset.call);
+      });
+    });
+
+    // Suit-Zoom & Dummy-Spread Close + Blank Felt Dismiss
+    $("suit-zoom-close-btn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeSuitPickers();
+    });
+    $("dummy-spread-close-btn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeSuitPickers();
+    });
     $("center-arena").addEventListener("click", () => {
+      if (awaitingTapContinue) {
+        handleTapContinueToResult();
+        return;
+      }
+      if (openBottomZoomSuit || openDummySpreadSuit) {
+        closeSuitPickers();
+        return;
+      }
       if (displayedCompletedTrick) {
         dismissTrickPauseNow();
         return;
@@ -1696,27 +2436,48 @@
       }
     });
 
-    // Board Result Modal & Persistent Terminal Bar controls
+    // Tap-Continue & Auto-Claim Pill
+    $("tap-continue-banner").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      handleTapContinueToResult();
+    });
+    $("auto-claim-pill").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openClaimModal(autoClaimOffer?.remainingTricks ?? null);
+    });
+
+    // Claim & CCBA Modals
+    $("claim-close-btn").addEventListener("click", closeAllModals);
+    $("claim-cancel-btn").addEventListener("click", closeAllModals);
+    $("claim-submit-btn").addEventListener("click", submitClaim);
+    $("ccba-close-btn").addEventListener("click", closeAllModals);
+
+    // Floating 2-tap confirm bar
+    $("confirm-action-btn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (pendingSelection) commitHumanAction(pendingSelection.value);
+    });
+    $("cancel-select-btn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      pendingSelection = null;
+      renderTable();
+    });
+
+    // Board Result & Terminal Bar
     $("res-close-btn").addEventListener("click", closeAllModals);
     $("res-next-btn").addEventListener("click", advanceToNextBoard);
     $("term-next-board-btn").addEventListener("click", advanceToNextBoard);
     $("term-reopen-result-btn").addEventListener("click", () => {
       if (!match) return;
-      const existing = (match.results || []).find(
-        (r) => r.boardNumber === match.currentBoard
-      );
-      if (existing) {
-        openBoardResultModal(existing);
-      } else if (tableState && tableState.phase === "terminal") {
-        handleBoardTerminal(activeRunToken);
-      }
+      const existing = (match.results || []).find((r) => r.boardNumber === match.currentBoard);
+      if (existing) openBoardResultModal(existing);
     });
     $("sc-next-board-btn").addEventListener("click", advanceToNextBoard);
     document.querySelectorAll("[data-res-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchResultTab(btn.dataset.resTab));
     });
 
-    // Scorecard Modal controls
+    // Scorecard controls
     $("sc-close-btn").addEventListener("click", closeAllModals);
     $("sc-copy-wechat-btn").addEventListener("click", () => {
       copyText(buildWeChatSummary(), "Summary copied for WeChat!");
@@ -1726,12 +2487,20 @@
       showLobbyScreen();
     });
 
-    // Auction & Last Trick Modal controls
-    $("auction-close-btn").addEventListener("click", closeAllModals);
-    $("lt-close-btn").addEventListener("click", closeAllModals);
-
-    // Settings Menu controls
+    // Settings toggles
     $("menu-close-btn").addEventListener("click", closeAllModals);
+    $("pref-declare-north").addEventListener("change", (ev) => {
+      prefs.declareForNorth = ev.target.checked;
+      savePrefs();
+      renderTable();
+    });
+    $("pref-suit-zoom").addEventListener("change", (ev) => {
+      prefs.suitZoomPicker = ev.target.checked;
+      closeSuitPickers();
+      pendingSelection = null;
+      savePrefs();
+      renderTable();
+    });
     $("pref-four-color").addEventListener("change", (ev) => {
       prefs.fourColor = ev.target.checked;
       savePrefs();
@@ -1756,14 +2525,12 @@
       showLobbyScreen();
     });
 
-    // Backdrop tap closes modals
     document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
       backdrop.addEventListener("click", (ev) => {
-        if (ev.target === backdrop) closeAllModals();
+        if (ev.target === backdrop && backdrop.id !== "rotate-modal") closeAllModals();
       });
     });
 
-    // Recompute card fan overlap on viewport resize
     window.addEventListener("resize", () => {
       if (tableState && !$("table-screen").classList.contains("hidden")) {
         renderTable();
@@ -1774,11 +2541,9 @@
   async function boot() {
     loadPrefs();
     initSystemSelector();
-    initBiddingPad();
     $("seed-input").value = String(lobbyConfig.seed);
     bindEvents();
 
-    // Register minimal PWA Service Worker
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     }

@@ -38,6 +38,7 @@ __all__ = [
     "infer_symbolic_auction_constraints",
     "score_bridge_contract",
     "select_deterministic_play_tiebreak",
+    "solve_exact_remaining_tricks",
     "solve_play_world_scores",
 ]
 
@@ -537,6 +538,82 @@ def solve_play_world_scores(
                     card_scores[card_id(os_suit, r_val - 2)] = obs_pts
 
     return card_scores
+
+
+def solve_exact_remaining_tricks(
+    world: pyspiel.State,
+    claimer_seat: Seat,
+) -> tuple[int, int] | None:
+    """Return `(max_claimer_remaining_tricks, total_remaining_tricks)` via C++ DDS `SolveBoard`.
+
+    Computes the exact double-dummy maximum number of remaining tricks `claimer_seat`'s
+    partnership is guaranteed to win against optimal defense from the current play state.
+    """
+    lib = _get_dds_lib()
+    if lib is None:
+        return None
+    full_hist = world.full_history()
+    if len(full_hist) < NUM_CARDS:
+        return None
+    extracted = _extract_contract_and_play(world)
+    if extracted is None:
+        return None
+    _level, trump_denom, _doubled, declarer, play_actions = extracted
+    if len(play_actions) >= NUM_CARDS:
+        return (0, 0)
+
+    played_set = set(play_actions)
+    dl = _DdsDeal()
+    dl.trump = (3 - trump_denom) if trump_denom < 4 else 4
+
+    leader = Seat((int(declarer) + 1) % 4)
+    completed_tricks = 0
+    for trick_start in range(0, len(play_actions) - (len(play_actions) % 4), 4):
+        trick_cards = play_actions[trick_start : trick_start + 4]
+        trick_plays = [
+            (Seat((int(leader) + offset) % 4), card)
+            for offset, card in enumerate(trick_cards)
+        ]
+        leader = trick_winner(trick_plays, trump_denom)
+        completed_tricks += 1
+
+    in_trick = play_actions[completed_tricks * 4 :]
+    dl.first = int(leader)
+    for slot in range(3):
+        if slot < len(in_trick):
+            card = in_trick[slot]
+            dl.currentTrickSuit[slot] = 3 - int(card_suit(card))
+            dl.currentTrickRank[slot] = card_rank(card) + 2
+        else:
+            dl.currentTrickSuit[slot] = 0
+            dl.currentTrickRank[slot] = 0
+
+    for h in range(4):
+        for s in range(4):
+            dl.remainCards[h][s] = 0
+    for deal_idx in range(NUM_CARDS):
+        card = full_hist[deal_idx].action
+        if card in played_set:
+            continue
+        seat_idx = deal_idx % 4
+        dds_suit = 3 - int(card_suit(card))
+        dl.remainCards[seat_idx][dds_suit] |= 1 << (card_rank(card) + 2)
+
+    ft = _DdsFutureTricks()
+    with _DDS_LOCK:
+        ret = lib.SolveBoard(dl, -1, 1, 0, ctypes.byref(ft), 0)
+    if ret != 1 or ft.cards <= 0:
+        return None
+
+    remaining_tricks = 13 - completed_tricks
+    to_move_seat = Seat((int(leader) + len(in_trick)) % 4)
+    to_move_tricks = int(ft.score[0])
+    if to_move_seat.partnership == Seat(claimer_seat).partnership:
+        max_claimer_rem = to_move_tricks
+    else:
+        max_claimer_rem = remaining_tricks - to_move_tricks
+    max_claimer_rem = max(0, min(remaining_tricks, max_claimer_rem))
+    return (max_claimer_rem, remaining_tricks)
 
 
 def _visible_dummy_seat(state: pyspiel.State) -> Seat | None:

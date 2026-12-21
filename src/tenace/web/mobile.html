@@ -12,11 +12,11 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/tenace-icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/tenace-icon-180.png" />
-  <link rel="stylesheet" href="/static/mobile.css?v=0.7.3" />
+  <link rel="stylesheet" href="/static/mobile.css?v=0.7.15" />
 </head>
 <body class="four-color">
   <!-- ============================================================
-       1. INVITE PASSCODE GATE (shown only when TENACE_WEB_INVITE_CODE set)
+       1. INVITE PASSCODE GATE
        ============================================================ -->
   <section id="gate-screen" class="overlay-screen hidden" aria-label="Invite Passcode">
     <div class="sheet-card gate-card">
@@ -57,7 +57,6 @@
           </div>
         </div>
 
-        <!-- Resume active match CTA if one is saved in localStorage -->
         <div id="resume-box" class="resume-box hidden">
           <div class="resume-meta">
             <span class="resume-label">Match in Progress</span>
@@ -94,9 +93,7 @@
             <label for="system-select" class="field-label">Bidding System</label>
             <span class="field-badge">CCBA Active</span>
           </div>
-          <select id="system-select" class="select-input" aria-label="Bidding system">
-            <!-- Populated cleanly from SYSTEM_OPTIONS in mobile.js -->
-          </select>
+          <select id="system-select" class="select-input" aria-label="Bidding system"></select>
           <p class="field-note">All 4 seats play CCBA today; additional bidding systems will unlock here once tuned.</p>
         </div>
 
@@ -131,10 +128,10 @@
   </section>
 
   <!-- ============================================================
-       3. LIVE BRIDGE TABLE (100dvh zero-scroll Xinrui portrait layout)
+       3. LIVE BRIDGE TABLE (100dvh Zero-Scroll Xinrui v2 Portrait Layout)
        ============================================================ -->
   <main id="table-screen" class="table-screen hidden" aria-label="Bridge Table">
-    <!-- Top Compact HUD -->
+    <!-- Clean Uncluttered Top HUD -->
     <header class="top-hud">
       <div class="hud-left">
         <button id="hud-board-btn" type="button" class="hud-pill hud-board" title="Scorecard">
@@ -153,16 +150,13 @@
       </div>
 
       <div class="hud-right">
-        <button id="btn-auction-sheet" type="button" class="hud-icon-btn" aria-label="Auction history" title="Auction">Bid</button>
-        <button id="btn-last-trick" type="button" class="hud-icon-btn" aria-label="Last trick" title="Last Trick">↺</button>
         <button id="btn-scorecard" type="button" class="hud-icon-btn" aria-label="Match scorecard" title="Scorecard">☰</button>
-        <button id="btn-menu" type="button" class="hud-icon-btn" aria-label="Settings and Menu" title="Menu">⚙</button>
+        <button id="btn-menu" type="button" class="hud-icon-btn" aria-label="Settings and Menu" title="Settings">⚙</button>
       </div>
     </header>
 
-    <!-- North / Top Dummy Zone -->
+    <!-- Top Seat / Dummy Zone (North normally; South Dummy when North declares!) -->
     <section id="north-zone" class="north-zone">
-      <!-- Compact North Pill (default during auction / whenever North is not interactive dummy) -->
       <div id="north-pill-bar" class="seat-pill seat-north">
         <span id="north-compass-badge" class="seat-compass">N</span>
         <span id="north-role-label" class="seat-role">Partner</span>
@@ -170,30 +164,41 @@
         <span id="north-status-chip" class="seat-bid-chip hidden"></span>
       </div>
 
-      <!-- Interactive Jumbo Dummy Card Rack (used ONLY when North is Dummy, e.g. South declares!) -->
-      <div id="north-dummy-rack" class="dummy-rack hidden" aria-label="North dummy cards">
+      <!-- Top Dummy Rack: 4 Xinrui Vertical Suit Columns (or direct fan when Suit-Zoom OFF) -->
+      <div id="north-dummy-rack" class="dummy-rack hidden" aria-label="Top dummy cards">
         <div class="dummy-rack-header">
           <span id="dummy-rack-title">N · Dummy</span>
           <span id="dummy-rack-hcp" class="hcp-pill"></span>
           <span id="dummy-turn-tag" class="turn-tag hidden">Play from Dummy</span>
         </div>
-        <div id="north-dummy-cards" class="card-fan card-fan-dummy"></div>
+        <div id="north-dummy-cols" class="dummy-suit-columns"></div>
+        <div id="north-dummy-cards" class="card-fan card-fan-dummy hidden"></div>
+      </div>
+
+      <!-- Xinrui Dummy Suit Spread Bar (giant horizontal cards for tapped dummy suit) -->
+      <div id="dummy-spread-bar" class="dummy-spread-bar hidden" role="dialog" aria-label="Spread dummy suit cards">
+        <div class="spread-header">
+          <span id="dummy-spread-title" class="spread-title">Dummy Suit</span>
+          <button id="dummy-spread-close-btn" type="button" class="spread-close">✕</button>
+        </div>
+        <div id="dummy-spread-cards" class="spread-cards-row"></div>
       </div>
     </section>
 
-    <!-- Center Felt Arena: West (Pill or Dummy Col) | Live Auction OR 4-Compass Trick Square | East (Pill or Dummy Col) -->
+    <!-- Center Felt Arena: Left Seat | Auction OR 4-Compass Trick Square | Right Seat -->
     <section id="center-arena" class="center-arena">
-      <!-- West Seat Box (Left) -->
+      <!-- Left Seat Box (West normally; East when rotated for North Declarer) -->
       <div id="west-seat-box" class="side-seat side-west">
         <div id="west-pill" class="seat-pill seat-vertical">
           <span id="west-compass-badge" class="seat-compass">W</span>
           <span id="west-card-count" class="seat-count">13</span>
           <span id="west-decl-tag" class="seat-decl-tag hidden">Decl</span>
         </div>
+        <div id="west-card-backs" class="opp-card-backs opp-backs-left" aria-hidden="true"></div>
         <div id="west-bid-bubble" class="bid-bubble hidden"></div>
-        <div id="west-dummy-col" class="side-dummy-col hidden" aria-label="West dummy hand">
+        <div id="west-dummy-col" class="side-dummy-col hidden" aria-label="Left dummy hand">
           <div class="side-dummy-head">
-            <span class="side-dummy-seat">W·Dum</span>
+            <span id="west-dummy-seat" class="side-dummy-seat">W·Dum</span>
             <span id="west-dummy-hcp" class="side-dummy-hcp"></span>
           </div>
           <div id="west-dummy-cards" class="side-dummy-stack"></div>
@@ -209,35 +214,71 @@
           </div>
           <div id="auction-grid-body" class="auction-grid-body"></div>
           <div id="auction-status-line" class="stage-status">Dealing board…</div>
+          <button id="reopen-bid-overlay-btn" type="button" class="btn-gold btn-reopen-bid hidden">
+            Open Bidding Box
+          </button>
         </div>
 
-        <!-- Play View (4-Compass Trick Table) -->
+        <!-- Play View (4-Compass Trick Table with Edge Contract Badge & Turn Pointers) -->
         <div id="play-stage" class="play-stage hidden">
+          <!-- End-of-Board Tap Anywhere Reveal Banner -->
+          <button id="tap-continue-banner" type="button" class="tap-continue-banner hidden">
+            Board Complete · Tap anywhere for Result
+          </button>
+
+          <!-- Auto-Verified Endgame Claim Pill -->
+          <button id="auto-claim-pill" type="button" class="auto-claim-pill hidden">
+            ✋ Claim Remaining Tricks?
+          </button>
+
           <div id="trick-felt" class="trick-compass">
-            <div id="trick-slot-NORTH" class="trick-slot slot-n"></div>
-            <div id="trick-slot-WEST" class="trick-slot slot-w"></div>
+            <!-- Directional Turn Pointers + Seat Labels on Felt Edges -->
+            <div class="felt-edge-label edge-top">
+              <span id="ptr-top" class="turn-pointer hidden" aria-hidden="true">☞</span>
+              <span id="edge-lbl-top">NORTH</span>
+            </div>
+            <div class="felt-edge-label edge-left">
+              <span id="ptr-left" class="turn-pointer hidden" aria-hidden="true">☞</span>
+              <span id="edge-lbl-left">WEST</span>
+            </div>
+            <div class="felt-edge-label edge-right">
+              <span id="edge-lbl-right">EAST</span>
+              <span id="ptr-right" class="turn-pointer hidden" aria-hidden="true">☜</span>
+            </div>
+            <div class="felt-edge-label edge-bottom">
+              <span id="ptr-bottom" class="turn-pointer hidden" aria-hidden="true">☞</span>
+              <span id="edge-lbl-bottom">SOUTH</span>
+            </div>
+
+            <!-- Contract Badge Anchored to Declarer's Edge -->
+            <div id="trick-contract-badge" class="trick-contract-badge hidden"></div>
+
+            <!-- 4 Visual Compass Slots (dynamically mapped to logical seats when rotated!) -->
+            <div id="trick-slot-TOP" class="trick-slot slot-n"></div>
+            <div id="trick-slot-LEFT" class="trick-slot slot-w"></div>
             <div class="trick-center-emblem">
               <span id="trick-trump-glyph" class="trump-glyph"></span>
               <span id="trick-number-label" class="trick-num">T1</span>
             </div>
-            <div id="trick-slot-EAST" class="trick-slot slot-e"></div>
-            <div id="trick-slot-SOUTH" class="trick-slot slot-s"></div>
+            <div id="trick-slot-RIGHT" class="trick-slot slot-e"></div>
+            <div id="trick-slot-BOTTOM" class="trick-slot slot-s"></div>
           </div>
           <div id="play-status-line" class="stage-status"></div>
         </div>
       </div>
 
-      <!-- East Seat Box (Right) -->
+      <!-- Right Seat Box (East normally; West when rotated for North Declarer) -->
       <div id="east-seat-box" class="side-seat side-east">
         <div id="east-pill" class="seat-pill seat-vertical">
           <span id="east-compass-badge" class="seat-compass">E</span>
           <span id="east-card-count" class="seat-count">13</span>
           <span id="east-decl-tag" class="seat-decl-tag hidden">Decl</span>
         </div>
+        <div id="east-card-backs" class="opp-card-backs opp-backs-right" aria-hidden="true"></div>
         <div id="east-bid-bubble" class="bid-bubble hidden"></div>
-        <div id="east-dummy-col" class="side-dummy-col hidden" aria-label="East dummy hand">
+        <div id="east-dummy-col" class="side-dummy-col hidden" aria-label="Right dummy hand">
           <div class="side-dummy-head">
-            <span class="side-dummy-seat">E·Dum</span>
+            <span id="east-dummy-seat" class="side-dummy-seat">E·Dum</span>
             <span id="east-dummy-hcp" class="side-dummy-hcp"></span>
           </div>
           <div id="east-dummy-cards" class="side-dummy-stack"></div>
@@ -245,31 +286,30 @@
       </div>
     </section>
 
-    <!-- Floating Xinrui 2-Tap Confirmation Chip (appears above Bidding Pad or Card Fan) -->
+    <!-- Xinrui Lower-Right « Slide-Out Drawer Trigger -->
+    <button
+      id="drawer-edge-btn"
+      type="button"
+      class="drawer-edge-btn"
+      aria-label="Open Auction, Last Trick and Actions drawer"
+      title="Auction &amp; Last Trick"
+    >
+      «
+    </button>
+
+    <!-- Floating 2-Tap Confirmation Chip (direct-fan fallback mode) -->
     <div id="confirm-bar" class="confirm-bar hidden" role="status" aria-live="polite">
       <button id="confirm-action-btn" type="button" class="confirm-chip"></button>
       <button id="cancel-select-btn" type="button" class="confirm-cancel" aria-label="Cancel selection">✕</button>
     </div>
 
-    <!-- Persistent Board-Complete Action Bar (visible on table whenever board is finished) -->
+    <!-- Persistent Board-Complete Action Bar -->
     <div id="terminal-action-bar" class="terminal-action-bar hidden" role="region" aria-label="Board complete actions">
       <button id="term-reopen-result-btn" type="button" class="btn-subtle">Board Result</button>
       <button id="term-next-board-btn" type="button" class="btn-gold">Next Board →</button>
     </div>
 
-    <!-- Slide-Up Xinrui Bidding Pad (shown during Auction on South's turn) -->
-    <section id="bidding-pad" class="bidding-pad hidden" aria-label="Bidding box">
-      <div class="bidding-levels" id="bidding-levels-grid">
-        <!-- 7x5 level/denom bid chips rendered by mobile.js -->
-      </div>
-      <div class="bidding-specials">
-        <button type="button" class="bid-chip bid-pass" data-call="Pass">Pass</button>
-        <button type="button" class="bid-chip bid-dbl" data-call="Dbl">X</button>
-        <button type="button" class="bid-chip bid-rdbl" data-call="RDbl">XX</button>
-      </div>
-    </section>
-
-    <!-- South Zone (Always-visible Big Xinrui Card Fan) -->
+    <!-- Bottom Hand Zone (South normally; North Declarer when rotated!) -->
     <section id="south-zone" class="south-zone">
       <div class="south-bar">
         <div class="south-meta">
@@ -281,11 +321,168 @@
       </div>
       <div id="south-hand-fan" class="card-fan card-fan-south" aria-label="Your hand"></div>
     </section>
+
+    <!-- Xinrui Suit-First Upright Zoom Picker (pops cleanly over bottom hand!) -->
+    <div id="suit-zoom-sheet" class="suit-zoom-sheet hidden" role="dialog" aria-label="Pick card in suit">
+      <div class="suit-zoom-head">
+        <span id="suit-zoom-title" class="spread-title">Spades</span>
+        <span class="suit-zoom-hint">Tap card to play · Tap felt to cancel</span>
+        <button id="suit-zoom-close-btn" type="button" class="spread-close">✕</button>
+      </div>
+      <div id="suit-zoom-grid" class="suit-zoom-grid"></div>
+    </div>
+
+    <!-- ============================================================
+         FULL-HEIGHT XINRUI BIDDING OVERLAY + FLAT 13-CARD STRIP
+         ============================================================ -->
+    <section id="bid-overlay" class="bid-overlay hidden" role="dialog" aria-label="Bidding Box">
+      <div class="bid-overlay-top">
+        <div class="bid-overlay-meta">
+          <span id="bid-overlay-board" class="bid-meta-pill">B1/8 · None Vul</span>
+          <span id="bid-overlay-recent" class="bid-recent-seq">Dealer N</span>
+        </div>
+        <button id="bid-peek-table-btn" type="button" class="btn-peek">Peek Table</button>
+      </div>
+
+      <!-- 1st-Tap CCBA Bid Meaning Hint Bar -->
+      <div id="bid-meaning-bar" class="bid-meaning-bar" role="status" aria-live="polite">
+        <span id="bid-meaning-text">Tap a bid to inspect its CCBA meaning, tap again to confirm</span>
+        <button id="bid-confirm-inline-btn" type="button" class="bid-confirm-inline hidden">Confirm</button>
+      </div>
+
+      <!-- Spacious Color-Coded Bidding Grid (hides unavailable lower levels!) -->
+      <div id="bidding-pad" class="bidding-pad-overlay">
+        <div class="bidding-levels" id="bidding-levels-grid"></div>
+        <div class="bidding-specials">
+          <button type="button" class="bid-chip bid-pass" data-call="Pass">PASS</button>
+          <button type="button" class="bid-chip bid-dbl" data-call="Dbl">X</button>
+          <button type="button" class="bid-chip bid-rdbl" data-call="RDbl">XX</button>
+        </div>
+      </div>
+
+      <!-- Flat Upright 13-Card Hand Strip Pinned at Bottom -->
+      <div class="bid-flat-wrap">
+        <div class="bid-flat-meta">
+          <span>Your Hand (South)</span>
+          <span id="bid-flat-hcp" class="hcp-pill">0 HCP</span>
+          <span id="bid-flat-shape" class="shape-pill">4-3-3-3</span>
+        </div>
+        <div id="bid-flat-hand" class="bid-flat-hand" aria-label="Your 13 cards"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         UNIFIED XINRUI « SLIDE-OUT DRAWER (Auction + Last Trick + 2x2 Actions)
+         ============================================================ -->
+    <div id="xinrui-drawer-backdrop" class="drawer-backdrop hidden"></div>
+    <aside id="xinrui-drawer" class="xinrui-drawer hidden" aria-label="Table History and Tools">
+      <div class="drawer-header">
+        <div>
+          <span id="drawer-kicker" class="drawer-kicker">Board 1/8 · IMP · CCBA</span>
+          <strong id="drawer-title" class="drawer-title">Auction &amp; Last Trick</strong>
+        </div>
+        <button id="drawer-close-btn" type="button" class="drawer-close-btn" aria-label="Close drawer">»</button>
+      </div>
+
+      <div class="drawer-body">
+        <!-- Top Half: Full Upright 4-Column Auction Table -->
+        <div class="drawer-section">
+          <div class="drawer-sec-label">Auction</div>
+          <div class="auction-grid-head">
+            <span>W</span><span>N</span><span>E</span><span>S</span>
+          </div>
+          <div id="drawer-auction-body" class="auction-grid-body drawer-auction-body"></div>
+        </div>
+
+        <!-- Middle: Frozen 4-Compass Last Trick -->
+        <div class="drawer-section drawer-lt-section">
+          <div class="drawer-sec-label">
+            <span>Last Trick</span>
+            <span id="drawer-lt-meta" class="drawer-lt-meta">No completed trick yet</span>
+          </div>
+          <div id="drawer-last-trick" class="drawer-last-trick"></div>
+        </div>
+      </div>
+
+      <!-- Bottom 2x2 Xinrui Action Tiles -->
+      <div class="drawer-actions-grid">
+        <button id="drawer-ccba-btn" type="button" class="drawer-tile tile-sage">
+          <span class="dt-icon">📖</span>
+          <span>CCBA Card</span>
+        </button>
+        <button id="drawer-claim-btn" type="button" class="drawer-tile tile-steel">
+          <span class="dt-icon">✋</span>
+          <span>Claim</span>
+        </button>
+        <button id="drawer-scorecard-btn" type="button" class="drawer-tile tile-amber">
+          <span class="dt-icon">📊</span>
+          <span>Scorecard</span>
+        </button>
+        <button id="drawer-settings-btn" type="button" class="drawer-tile tile-coral">
+          <span class="dt-icon">⚙</span>
+          <span>Settings</span>
+        </button>
+      </div>
+    </aside>
   </main>
 
   <!-- ============================================================
-       4. BOTTOM SHEETS & MODALS (Board Summary, Scorecard, Auction, Last Trick, Menu)
+       4. MODALS (North Rotate, Verified Claim, CCBA Card, Board Result, Scorecard, Settings)
        ============================================================ -->
+
+  <!-- North Declares Table Rotation Modal (北家做庄) -->
+  <div id="rotate-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="North Declares">
+    <div class="modal-sheet compact-sheet rotate-sheet">
+      <div class="rotate-hero">
+        <div id="rotate-contract-badge" class="rotate-contract-badge">4♦</div>
+        <div class="rotate-copy">
+          <span class="modal-kicker">Partnership Contract</span>
+          <h2 class="modal-title">North Declares</h2>
+          <p class="rotate-desc">Rotating table 180° so you declare North's hand with South as Dummy.</p>
+        </div>
+      </div>
+      <div class="rotate-diagram" aria-hidden="true">
+        <span class="rd-seat rd-top">S (Dummy)</span>
+        <span class="rd-arrow">⇅</span>
+        <span class="rd-seat rd-bot">N (You Declare)</span>
+      </div>
+      <button id="rotate-confirm-btn" type="button" class="btn-primary btn-full btn-lg">Continue &amp; Declare</button>
+    </div>
+  </div>
+
+  <!-- Double-Dummy Verified Claim Modal (摊牌) -->
+  <div id="claim-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Claim Tricks">
+    <div class="modal-sheet compact-sheet">
+      <div class="modal-header">
+        <div>
+          <span id="claim-kicker" class="modal-kicker">Double-Dummy Verified Claim</span>
+          <h2 class="modal-title">Claim Remaining Tricks</h2>
+        </div>
+        <button id="claim-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
+      </div>
+      <p id="claim-desc" class="claim-desc">Choose how many of the remaining tricks you claim. Tenace verifies against best double-dummy defense.</p>
+      <div id="claim-picker" class="claim-picker"></div>
+      <p id="claim-feedback" class="claim-feedback hidden" role="alert"></p>
+      <div class="modal-footer modal-footer-row">
+        <button id="claim-cancel-btn" type="button" class="btn-subtle">Keep Playing</button>
+        <button id="claim-submit-btn" type="button" class="btn-primary">Submit Claim</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CCBA / Active System Convention Card Sheet (约定卡) -->
+  <div id="ccba-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Convention Card">
+    <div class="modal-sheet compact-sheet">
+      <div class="modal-header">
+        <div>
+          <span id="ccba-kicker" class="modal-kicker">Active System</span>
+          <h2 id="ccba-title" class="modal-title">CCBA Convention Card</h2>
+        </div>
+        <button id="ccba-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
+      </div>
+      <div id="ccba-body" class="ccba-body">Loading convention summary…</div>
+    </div>
+  </div>
 
   <!-- Board Complete Result Modal -->
   <div id="board-result-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Board Result">
@@ -315,7 +512,6 @@
         </div>
       </div>
 
-      <!-- Compact 4-Hand Deal Review & DD Tricks Table -->
       <div class="review-section">
         <div class="review-tabs">
           <button type="button" class="tab-btn is-active" data-res-tab="hands">All 4 Hands</button>
@@ -333,7 +529,7 @@
     </div>
   </div>
 
-  <!-- Match Scorecard Modal -->
+  <!-- Xinrui-Style Match Scorecard Modal with Cumulative IMP/MP Sparkline -->
   <div id="scorecard-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Match Scorecard">
     <div class="modal-sheet scorecard-sheet">
       <div class="modal-header">
@@ -344,15 +540,16 @@
         <button id="sc-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
       </div>
 
-      <div id="sc-summary-strip" class="sc-summary-strip"></div>
+      <div id="sc-kpi-row" class="sc-kpi-row"></div>
+      <div id="sc-sparkline" class="sc-sparkline" aria-label="Cumulative match trend"></div>
 
       <div class="sc-table-wrap">
         <table class="sc-table">
           <thead>
             <tr>
               <th>#</th>
-              <th>Vul</th>
               <th>Contract</th>
+              <th>Decl</th>
               <th>NS</th>
               <th>Par</th>
               <th id="sc-col-metric">IMP</th>
@@ -370,34 +567,6 @@
     </div>
   </div>
 
-  <!-- Auction History Sheet -->
-  <div id="auction-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Full Auction">
-    <div class="modal-sheet compact-sheet">
-      <div class="modal-header">
-        <h2 class="modal-title">Auction History</h2>
-        <button id="auction-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
-      </div>
-      <div class="auction-grid-head">
-        <span>W</span><span>N</span><span>E</span><span>S</span>
-      </div>
-      <div id="auction-modal-body" class="auction-grid-body auction-modal-body"></div>
-    </div>
-  </div>
-
-  <!-- Last Trick Sheet -->
-  <div id="last-trick-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Last Trick">
-    <div class="modal-sheet compact-sheet">
-      <div class="modal-header">
-        <div>
-          <span id="lt-kicker" class="modal-kicker">Previous Trick</span>
-          <h2 id="lt-title" class="modal-title">Last Trick</h2>
-        </div>
-        <button id="lt-close-btn" type="button" class="icon-close" aria-label="Close">✕</button>
-      </div>
-      <div id="lt-body" class="lt-body"></div>
-    </div>
-  </div>
-
   <!-- Settings & Menu Sheet -->
   <div id="menu-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Settings">
     <div class="modal-sheet compact-sheet">
@@ -412,16 +581,32 @@
       <div class="menu-list">
         <label class="toggle-row">
           <div>
+            <strong>Declare for Partner (North)</strong>
+            <span>Rotate table 180° when North wins the contract</span>
+          </div>
+          <input id="pref-declare-north" type="checkbox" checked />
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <strong>Suit-Zoom Picker (Xinrui)</strong>
+            <span>Tap suit → giant upright cards (zero mis-taps)</span>
+          </div>
+          <input id="pref-suit-zoom" type="checkbox" checked />
+        </label>
+
+        <label class="toggle-row">
+          <div>
             <strong>4-Color Suits</strong>
-            <span>Blue ♦ &amp; Green ♣ (Xinrui style)</span>
+            <span>Blue ♦ &amp; Green ♣ (tournament style)</span>
           </div>
           <input id="pref-four-color" type="checkbox" checked />
         </label>
 
         <label class="toggle-row">
           <div>
-            <strong>2-Tap Confirm (Xinrui)</strong>
-            <span>1st tap highlights card/bid, 2nd tap plays</span>
+            <strong>2-Tap Confirm</strong>
+            <span>1st tap highlights bid/card, 2nd tap submits</span>
           </div>
           <input id="pref-two-tap" type="checkbox" checked />
         </label>
@@ -441,9 +626,8 @@
     </div>
   </div>
 
-  <!-- Subtle Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/mobile.js?v=0.7.3"></script>
+  <script src="/static/mobile.js?v=0.7.15"></script>
 </body>
 </html>

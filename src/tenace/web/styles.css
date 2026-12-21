@@ -1433,6 +1433,230 @@ body.classic-deck .on-dark .suit-clubs {
 }
 
 /* ==========================================================================
+   Xinrui v2 Desktop Upgrades — Rotation Banner, Suit Gaps, Soft Bid Tints,
+   Bid Hint Bar, Claim Bar, Active Pointer, Contract Edge Badge & Sparkline
+   ========================================================================== */
+
+.north-rotate-banner[hidden],
+.claim-bar[hidden],
+#session-scorecard-panel[hidden] {
+  display: none !important;
+}
+
+.north-rotate-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.65rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, hsla(41, 62%, 56%, 0.22), hsla(156, 42%, 14%, 0.88));
+  border: 1px solid var(--brass);
+  color: var(--text-ivory);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.claim-bar {
+  margin-bottom: 0.7rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--radius-md);
+  background: hsla(158, 46%, 10%, 0.92);
+  border: 1px solid var(--brass);
+  box-shadow: 0 10px 24px hsla(24, 40%, 4%, 0.45);
+}
+
+.claim-bar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.84rem;
+  color: var(--brass-bright);
+}
+
+.claim-bar-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.claim-bar-feedback {
+  margin-top: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: hsl(4, 88%, 88%);
+  font-size: 0.78rem;
+}
+
+.play-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.seat-turn-pointer {
+  display: inline-block;
+  margin-right: 0.25rem;
+  color: hsl(76, 86%, 62%);
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+/* Suit cluster breathing room inside sorted hands */
+.playing-card.is-suit-break {
+  margin-left: 0.42rem;
+}
+
+.playing-card.is-pending-confirm {
+  transform: translateY(-10px) scale(1.06);
+  box-shadow: var(--shadow-card-hover);
+  border-color: var(--brass-bright);
+  z-index: 6;
+}
+
+/* Declarer-edge contract badge on trick felt */
+.trick-slots-cross {
+  position: relative;
+}
+
+.arena-contract-badge {
+  position: absolute;
+  z-index: 5;
+  padding: 0.16rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(180deg, hsl(40, 68%, 94%), hsl(37, 54%, 84%));
+  border: 1.5px solid var(--brass);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 800;
+  box-shadow: 0 4px 10px hsla(24, 40%, 4%, 0.4);
+  pointer-events: none;
+}
+
+.arena-contract-badge.pos-bottom { bottom: -0.55rem; left: 50%; transform: translateX(-50%); }
+.arena-contract-badge.pos-top { top: -0.55rem; left: 50%; transform: translateX(-50%); }
+.arena-contract-badge.pos-left { left: -0.45rem; top: 50%; transform: translateY(-50%); }
+.arena-contract-badge.pos-right { right: -0.45rem; top: 50%; transform: translateY(-50%); }
+
+/* Soft Championship Suit Tints & Live Hint Strip for Desktop WBF Bidding Box */
+.bidding-hint-strip {
+  margin-bottom: 0.5rem;
+  padding: 0.4rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: hsla(158, 42%, 11%, 0.65);
+  border: 1px solid var(--brass-hairline);
+  color: var(--text-sand);
+  font-size: 0.76rem;
+  min-height: 1.9rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.bidding-hint-strip.has-hint {
+  color: var(--text-ivory);
+  border-color: var(--brass);
+}
+
+.bid-call-btn.bid-denom-C:not(:disabled) {
+  background: linear-gradient(180deg, hsl(146, 44%, 93%), hsl(146, 34%, 85%));
+}
+
+.bid-call-btn.bid-denom-D:not(:disabled) {
+  background: linear-gradient(180deg, hsl(28, 72%, 94%), hsl(28, 56%, 86%));
+}
+
+.bid-call-btn.bid-denom-H:not(:disabled) {
+  background: linear-gradient(180deg, hsl(4, 72%, 94%), hsl(4, 58%, 87%));
+}
+
+.bid-call-btn.bid-denom-S:not(:disabled) {
+  background: linear-gradient(180deg, hsl(212, 20%, 92%), hsl(212, 16%, 84%));
+}
+
+.bid-call-btn.bid-denom-NT:not(:disabled) {
+  background: linear-gradient(180deg, hsl(42, 58%, 94%), hsl(40, 44%, 85%));
+}
+
+.bid-call-btn.is-pending-confirm {
+  outline: 2px solid var(--brass-bright);
+  transform: translateY(-2px) scale(1.06);
+  z-index: 4;
+}
+
+/* Session Scorecard + SVG Sparkline */
+.session-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.45rem;
+  margin-bottom: 0.6rem;
+}
+
+.session-kpi-box {
+  background: hsla(28, 24%, 10%, 0.72);
+  border: 1px solid var(--wood-border);
+  border-radius: var(--radius-sm);
+  padding: 0.45rem 0.5rem;
+  text-align: center;
+}
+
+.session-kpi-lbl {
+  display: block;
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.session-kpi-val {
+  display: block;
+  margin-top: 0.12rem;
+  font-family: var(--font-mono);
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--text-ivory);
+}
+
+.session-kpi-val.is-pos { color: hsl(146, 62%, 64%); }
+.session-kpi-val.is-neg { color: hsl(4, 80%, 72%); }
+
+.session-sparkline {
+  background: hsla(158, 44%, 10%, 0.72);
+  border: 1px solid var(--brass-hairline);
+  border-radius: var(--radius-sm);
+  padding: 0.4rem 0.5rem 0.2rem;
+  margin-bottom: 0.6rem;
+}
+
+.session-scorecard-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+  font-family: var(--font-mono);
+}
+
+.session-scorecard-table th,
+.session-scorecard-table td {
+  padding: 0.34rem 0.3rem;
+  text-align: center;
+  border-bottom: 1px solid hsla(36, 20%, 36%, 0.25);
+}
+
+.session-scorecard-table th {
+  color: var(--brass-bright);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+}
+
+/* ==========================================================================
    Responsive Breakpoints & Motion Preferences
    ========================================================================== */
 

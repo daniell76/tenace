@@ -884,3 +884,81 @@ def test_end_to_end_web_client_api_flow_and_readme_docs() -> None:
             assert lit not in content, f"Forbidden local identifier found in {path.name}"
         for pat in forbidden_patterns:
             assert pat.search(content) is None, f"Forbidden internal pattern found in {path.name}"
+
+
+def test_desktop_xinrui_v2_landmarks_and_pure_helpers() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    for req_id in (
+        'id="declare-north-toggle"',
+        'id="two-tap-toggle"',
+        'id="north-rotate-banner"',
+        'id="claim-btn"',
+        'id="claim-bar"',
+        'id="session-scorecard-btn"',
+        'id="session-scorecard-panel"',
+        'id="session-sparkline"',
+    ):
+        assert req_id in html, f"Missing Desktop Xinrui v2 landmark: {req_id}"
+
+    node_bin = shutil.which("node") or "/usr/bin/node"
+    script = r"""
+const assert = require("node:assert/strict");
+const h = require(process.argv[1]);
+
+// 1. Rotated North declarer human turn + compass mapping
+assert.deepEqual(h.getCompassMapping("SOUTH"), {
+  bottom: "SOUTH",
+  top: "NORTH",
+  left: "WEST",
+  right: "EAST",
+});
+assert.deepEqual(h.getCompassMapping("NORTH"), {
+  bottom: "NORTH",
+  top: "SOUTH",
+  left: "EAST",
+  right: "WEST",
+});
+assert.equal(
+  h.isHumanDecisionTurn("human_vs_tenace", {
+    phase: "play",
+    current_player: "NORTH",
+    acting_hand: "SOUTH",
+    viewer_seat: "NORTH",
+  }),
+  true
+);
+assert.equal(
+  h.computeUndoTargetLength("human_vs_tenace", [
+    { actorPlayer: "NORTH", isHuman: true },
+    { actorPlayer: "EAST" },
+  ]),
+  0
+);
+
+// 2. Trump-leftmost alternating sort
+assert.deepEqual(
+  h.sortHandByTrump(["C:K", "D:Q", "H:A", "S:J", "D:5"], "D", true),
+  ["D:Q", "D:5", "S:J", "H:A", "C:K"]
+);
+assert.deepEqual(
+  h.sortHandByTrump(["C:K", "D:Q", "H:A", "S:J", "D:5"], "H", true),
+  ["H:A", "S:J", "D:Q", "D:5", "C:K"]
+);
+
+// 3. Contextual bid hints
+const h1 = h.getDesktopBidHint("1NT", [], "ccba");
+assert.ok(h1.includes("15") && h1.includes("17"), `Unexpected 1NT hint: ${h1}`);
+const h2 = h.getDesktopBidHint("2D", [{ seat: "NORTH", label: "1NT" }], "ccba");
+assert.ok(h2.toLowerCase().includes("transfer") && h2.includes("♥"), `Unexpected 2D hint: ${h2}`);
+
+// 4. Session SVG IMP sparkline
+const svg = h.buildSessionSparklineSvg([
+  { boardNumber: 1, vsParImp: 5 },
+  { boardNumber: 2, vsParImp: -3 },
+]);
+assert.ok(svg.includes("<svg") && svg.includes("<polyline") && svg.includes("<circle"));
+console.log(JSON.stringify({ ok: true }));
+"""
+    proc = subprocess.run([node_bin, "-e", script, str(APP_JS)], capture_output=True, text=True)
+    assert proc.returncode == 0, f"Desktop Xinrui v2 helper tests failed:\n{proc.stderr}"
+    assert json.loads(proc.stdout.strip()) == {"ok": True}

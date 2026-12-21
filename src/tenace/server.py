@@ -79,6 +79,8 @@ from tenace.layer3_rules import (
     RuleDDSEvaluator,
     RuleFactTracker,
     collapse_equivalent_actions,
+    score_bridge_contract,
+    solve_exact_remaining_tricks,
     trick_winner,
 )
 from tenace.models.clients import StructuredModelClient, VertexGeminiClient
@@ -547,6 +549,52 @@ class TableParResponse(BaseModel):
     par_ns_score: int
     par_contract: str
     dd_tricks: dict[SeatName, dict[Literal["C", "D", "H", "S", "NT"], int]]
+
+
+class TableClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tournament_seed: int = Field(default=42, ge=0, le=_MAX_INT32)
+    board_number: int = Field(default=1, ge=1, le=_MAX_BOARD_NUMBER)
+    action_history: list[StrictToken] = Field(default_factory=list)
+    claimer_seat: SeatName = "SOUTH"
+    claimed_tricks: int | None = Field(default=None, ge=0, le=13)
+
+    @field_validator("claimer_seat", mode="before")
+    @classmethod
+    def _normalize_claimer_seat(cls, value: Any) -> Any:
+        if type(value) is Seat:
+            return value.name
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+    @field_validator("tournament_seed", "board_number", "claimed_tricks", mode="before")
+    @classmethod
+    def _reject_bool_ints(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean value is not valid for integer field")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_action_tokens(self) -> TableClaimRequest:
+        for tok in self.action_history:
+            parse_action_token(tok)
+        return self
+
+
+class TableClaimResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    accepted: bool
+    claimed_remaining: int | None
+    max_claimable_remaining: int
+    remaining_tricks: int
+    all_remaining_guaranteed: bool
+    reason: str
+    terminal_result: TerminalResultView | None
+    initial_hands: dict[SeatName, list[str]] | None
+    remaining_hands: dict[SeatName, list[str]] | None
 
 
 class InviteAuthRequest(BaseModel):
@@ -1309,6 +1357,156 @@ def _is_invite_exempt_path(path: str) -> bool:
         "/v1/auth/status",
         "/v1/auth/invite",
         "/v1/admin/config",
+    )
+
+
+def compute_table_claim(req: TableClaimRequest) -> TableClaimResponse:
+    """Verify a declarer/defender trick claim via exact C++ double-dummy solving."""
+    runner = DuplicateMatchRunner(
+        tournament_seed=req.tournament_seed,
+        use_double_dummy_result=False,
+    )
+    board_state = runner._new_dealt_board_state(req.board_number)
+    dealer_idx, dealer_vul, non_dealer_vul = wbf_board_params(req.board_number)
+    dealer_is_ew = (dealer_idx & 1) == 1
+    ns_vulnerable = non_dealer_vul if dealer_is_ew else dealer_vul
+    ew_vulnerable = dealer_vul if dealer_is_ew else non_dealer_vul
+
+    initial_dealt_ids: dict[Seat, list[int]] = {s: [] for s in Seat}
+    for idx, entry in enumerate(board_state.full_history()[:NUM_CARDS]):
+        initial_dealt_ids[Seat(idx % 4)].append(entry.action)
+    remaining_ids: dict[Seat, set[int]] = {s: set(initial_dealt_ids[s]) for s in Seat}
+
+    auction_actions: list[int] = []
+    auction_trace: _AuctionTrace | None = None
+    trick_leader: Seat | None = None
+    current_trick_plays: list[tuple[Seat, int]] = []
+    ns_tricks = 0
+    ew_tricks = 0
+
+    for step_idx, raw_tok in enumerate(req.action_history):
+        act = parse_action_token(raw_tok)
+        if board_state.is_terminal():
+            raise ValueError(f"Board already terminal before action index {step_idx}")
+        if act not in board_state.legal_actions():
+            raise ValueError(f"Illegal action {action_label(act)} at history index {step_idx}")
+        if board_state.current_phase() == 1:
+            auction_actions.append(act)
+            board_state.apply_action(act)
+            if board_state.current_phase() == 2 and auction_trace is None:
+                auction_trace = _trace_auction(dealer_idx, auction_actions)
+                assert auction_trace.declarer is not None
+                trick_leader = Seat((int(auction_trace.declarer) + 1) % 4)
+        else:
+            assert trick_leader is not None and auction_trace is not None
+            hand_seat = Seat((int(trick_leader) + len(current_trick_plays)) % 4)
+            remaining_ids[hand_seat].remove(act)
+            current_trick_plays.append((hand_seat, act))
+            board_state.apply_action(act)
+            if len(current_trick_plays) == 4:
+                winner = trick_winner(current_trick_plays, auction_trace.trump_denom)
+                if winner in (Seat.NORTH, Seat.SOUTH):
+                    ns_tricks += 1
+                else:
+                    ew_tricks += 1
+                trick_leader = winner
+                current_trick_plays = []
+
+    if board_state.is_terminal() or board_state.current_phase() != 2 or auction_trace is None:
+        raise ValueError("Claims are only valid during active play phase")
+    assert auction_trace.contract_view is not None
+    assert auction_trace.declarer is not None
+    assert auction_trace.contract_view.level is not None
+    assert auction_trace.contract_view.trump is not None
+
+    claimer = Seat[req.claimer_seat]
+    solved = solve_exact_remaining_tricks(board_state, claimer)
+    if solved is None:
+        raise ValueError("Double-dummy solver unavailable for claim verification")
+    max_rem, remaining_tricks = solved
+    all_guaranteed = remaining_tricks > 0 and max_rem == remaining_tricks
+
+    if req.claimed_tricks is None:
+        return TableClaimResponse(
+            accepted=False,
+            claimed_remaining=None,
+            max_claimable_remaining=max_rem,
+            remaining_tricks=remaining_tricks,
+            all_remaining_guaranteed=all_guaranteed,
+            reason=(
+                f"All {remaining_tricks} remaining trick(s) are guaranteed double-dummy."
+                if all_guaranteed
+                else f"Up to {max_rem} of {remaining_tricks} remaining trick(s) are guaranteed."
+            ),
+            terminal_result=None,
+            initial_hands=None,
+            remaining_hands=None,
+        )
+
+    if req.claimed_tricks > remaining_tricks:
+        raise ValueError(
+            f"Cannot claim {req.claimed_tricks} tricks when only {remaining_tricks} remain"
+        )
+
+    if req.claimed_tricks > max_rem:
+        opp_min = remaining_tricks - max_rem
+        return TableClaimResponse(
+            accepted=False,
+            claimed_remaining=req.claimed_tricks,
+            max_claimable_remaining=max_rem,
+            remaining_tricks=remaining_tricks,
+            all_remaining_guaranteed=all_guaranteed,
+            reason=(
+                f"Opponents can win at least {opp_min} trick(s); "
+                f"maximum valid claim is {max_rem} of {remaining_tricks}."
+            ),
+            terminal_result=None,
+            initial_hands=None,
+            remaining_hands=None,
+        )
+
+    claimer_is_ns = claimer in (Seat.NORTH, Seat.SOUTH)
+    if claimer_is_ns:
+        final_ns_tricks = ns_tricks + req.claimed_tricks
+        final_ew_tricks = 13 - final_ns_tricks
+    else:
+        final_ew_tricks = ew_tricks + req.claimed_tricks
+        final_ns_tricks = 13 - final_ew_tricks
+
+    cv = auction_trace.contract_view
+    decl_is_ns = auction_trace.declarer in (Seat.NORTH, Seat.SOUTH)
+    decl_total = final_ns_tricks if decl_is_ns else final_ew_tricks
+    decl_vul = ns_vulnerable if decl_is_ns else ew_vulnerable
+    denom_int = _DENOM_KEYS.index(cv.trump)
+    doubled_int = 0 if cv.doubled == "" else (1 if cv.doubled == "X" else 2)
+    decl_score = score_bridge_contract(cv.level, denom_int, doubled_int, decl_vul, decl_total)
+    ns_score = decl_score if decl_is_ns else -decl_score
+    ew_score = -ns_score
+
+    initial_hands: dict[SeatName, list[str]] = {
+        s.name: [action_label(cid) for cid in _sort_bridge_hand(initial_dealt_ids[s])]  # type: ignore[misc]
+        for s in Seat
+    }
+    remaining_hands: dict[SeatName, list[str]] = {
+        s.name: [action_label(cid) for cid in _sort_bridge_hand(remaining_ids[s])]  # type: ignore[misc]
+        for s in Seat
+    }
+    return TableClaimResponse(
+        accepted=True,
+        claimed_remaining=req.claimed_tricks,
+        max_claimable_remaining=max_rem,
+        remaining_tricks=remaining_tricks,
+        all_remaining_guaranteed=all_guaranteed,
+        reason=f"Claim accepted ({req.claimed_tricks} of {remaining_tricks} remaining tricks).",
+        terminal_result=TerminalResultView(
+            ns_score=ns_score,
+            ew_score=ew_score,
+            contract=cv.formatted,
+            ns_tricks=final_ns_tricks,
+            ew_tricks=final_ew_tricks,
+        ),
+        initial_hands=initial_hands,
+        remaining_hands=remaining_hands,
     )
 
 
@@ -2131,6 +2329,13 @@ def create_app(
             while len(table_par_cache) > max_table_par_entries:
                 table_par_cache.popitem(last=False)
         return computed
+
+    @app.post("/v1/table/claim", response_model=TableClaimResponse)
+    def table_claim_endpoint(req: TableClaimRequest) -> TableClaimResponse:
+        try:
+            return compute_table_claim(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def _execute_step(
         req: StepRequest,
